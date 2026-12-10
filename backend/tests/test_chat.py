@@ -106,7 +106,7 @@ def test_missing_usage_is_null(api: TestClient, upstream: Upstream) -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"stream": True},
+        {"stream_options": {"include_usage": True}},  # without stream: true
         {"extra": 1},
         {"temperature": 2.5},
         {"max_tokens": 0},

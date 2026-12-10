@@ -7,7 +7,7 @@ from starlette.concurrency import run_in_threadpool
 from app.chat import router as chat_router
 from app.chat.catalog import Catalog
 from app.chat.schemas import ChatRequest
-from app.errors import GatewayError
+from app.chat.stream import RelayResponse
 from app.keys.auth import require_gateway_key
 from app.usage.ledger import start_request
 
@@ -31,8 +31,6 @@ async def chat_completions(
     response: Response,
     key_id: Annotated[int, Depends(require_gateway_key)],
 ) -> Any:
-    if body.stream:
-        raise GatewayError(400, "invalid_request_error", "Streaming is not supported yet.")
     call = chat_router.Call(
         request.app.state.engine,
         request.state.request_id,
@@ -43,9 +41,15 @@ async def chat_completions(
         start_request, call.engine, call.request_id, key_id, body.model, body.stream
     )
     request.state.chat_started = True  # from here the router finalizes the row, not middleware
-    deployment, completion = await chat_router.complete(
-        body, request.app.state.catalog, request.app.state.providers, call
-    )
+    catalog, providers = request.app.state.catalog, request.app.state.providers
+    if body.stream:
+        relay = await chat_router.stream(body, catalog, providers, call)
+        try:
+            return RelayResponse(relay)
+        except BaseException:  # the response never ran, so nothing else will close the relay
+            await relay.close("cancelled")
+            raise
+    deployment, completion = await chat_router.complete(body, catalog, providers, call)
     response.headers["X-Gateway-Deployment"] = deployment.id
     # Rebuilt from the validated model: the alias replaces the upstream model, extras are dropped.
     return {

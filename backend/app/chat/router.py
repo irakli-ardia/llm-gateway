@@ -2,15 +2,16 @@
 
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING, TypeVar
 
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
 
 from app.chat.catalog import Catalog, Deployment
-from app.chat.schemas import ChatRequest, Completion
+from app.chat.schemas import ChatRequest, Chunk, Completion
 from app.config import Fault
 from app.errors import GatewayError
 from app.keys.models import utcnow
@@ -18,7 +19,11 @@ from app.providers.base import Provider, UpstreamError
 from app.usage.ledger import finish_request, record_attempt
 from app.usage.models import DeploymentAttempt
 
+if TYPE_CHECKING:
+    from app.chat.stream import Relay
+
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 FALLBACK_STATUSES = frozenset({429, 502, 503, 504})
 _FAILURES = {
@@ -101,9 +106,13 @@ async def _finish(
     )
 
 
-async def complete(
-    request: ChatRequest, catalog: Catalog, providers: Mapping[str, Provider], call: Call
-) -> tuple[Deployment, Completion]:
+async def _route(
+    request: ChatRequest, catalog: Catalog, call: Call, send: Callable[[Deployment], Awaitable[T]]
+) -> tuple[Deployment, DeploymentAttempt, float, T]:
+    """Try each deployment in order; record every failed attempt and finalize a terminal failure.
+
+    Returns the winner, its unfinished attempt row, its monotonic start and what `send` returned.
+    """
     deployments = catalog.deployments(request.model)
     if deployments is None:
         await _finish(call, outcome="rejected", http_status=404, error_code="model_not_found")
@@ -116,9 +125,7 @@ async def complete(
                 if fault.status is None:
                     raise UpstreamError("timeout")
                 raise UpstreamError("status", fault.status)
-            completion = await providers[deployment.provider].complete(
-                deployment.upstream_model, request
-            )
+            result = await send(deployment)
         except UpstreamError as error:
             gateway, fallback = _classify(error)
             attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
@@ -142,16 +149,46 @@ async def complete(
             )
             raise gateway from None
         attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
-        attempt.outcome, attempt.upstream_status = "success", 200
-        if completion.usage is not None:
-            attempt.input_tokens = completion.usage.prompt_tokens
-            attempt.output_tokens = completion.usage.completion_tokens
-        await _finish(
-            call,
-            outcome="success",
-            http_status=200,
-            deployment_id=deployment.id,
-            final_attempt=attempt,
-        )
-        return deployment, completion
+        attempt.upstream_status = 200
+        return deployment, attempt, began, result
     raise AssertionError("a catalog alias always has at least one deployment")
+
+
+async def complete(
+    request: ChatRequest, catalog: Catalog, providers: Mapping[str, Provider], call: Call
+) -> tuple[Deployment, Completion]:
+    deployment, attempt, _, completion = await _route(
+        request,
+        catalog,
+        call,
+        lambda d: providers[d.provider].complete(d.upstream_model, request),
+    )
+    attempt.outcome = "success"
+    if completion.usage is not None:
+        attempt.input_tokens = completion.usage.prompt_tokens
+        attempt.output_tokens = completion.usage.completion_tokens
+    await _finish(
+        call,
+        outcome="success",
+        http_status=200,
+        deployment_id=deployment.id,
+        final_attempt=attempt,
+    )
+    return deployment, completion
+
+
+async def stream(
+    request: ChatRequest, catalog: Catalog, providers: Mapping[str, Provider], call: Call
+) -> "Relay":
+    """Prime the first deployment that yields a chunk; failures before it may fall back."""
+    from app.chat.stream import Relay  # stream.py maps mid-stream failures with this module
+
+    async def prime(deployment: Deployment) -> tuple[AsyncIterator[Chunk], Chunk]:
+        upstream = providers[deployment.provider].stream(deployment.upstream_model, request)
+        try:
+            return upstream, await anext(upstream)
+        except StopAsyncIteration:  # [DONE] before any chunk: nothing to relay
+            raise UpstreamError("bad_response") from None
+
+    deployment, attempt, began, (upstream, first) = await _route(request, catalog, call, prime)
+    return Relay(call, request, deployment.id, attempt, began, upstream, first)
