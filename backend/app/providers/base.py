@@ -1,6 +1,7 @@
+from collections.abc import AsyncIterator
 from typing import Literal, Protocol
 
-from app.chat.schemas import ChatRequest, Completion
+from app.chat.schemas import ChatRequest, Chunk, Completion
 
 UpstreamErrorKind = Literal["timeout", "connection", "bad_response", "status"]
 
@@ -15,3 +16,5 @@ class UpstreamError(Exception):
 
 class Provider(Protocol):
     async def complete(self, upstream_model: str, request: ChatRequest) -> Completion: ...
+
+    def stream(self, upstream_model: str, request: ChatRequest) -> AsyncIterator[Chunk]: ...
