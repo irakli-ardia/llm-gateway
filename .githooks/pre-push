@@ -1,0 +1,4 @@
+#!/bin/sh
+node scripts/git/conventions.mjs current || exit 1
+node scripts/checks/docs-check.mjs --strict || exit 1
+make lint || exit 1

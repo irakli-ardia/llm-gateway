@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conventions:
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'dependabot/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      # Untrusted PR fields go through env vars, never straight into the script.
+      - name: Validate branch, commits, and PR title
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          node scripts/git/conventions.mjs branch "$HEAD_REF"
+          node scripts/git/conventions.mjs title "$PR_TITLE"
+          node scripts/git/conventions.mjs commits "$BASE_SHA" HEAD
+
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v10
+      - name: Install
+        run: "make install"
+      - name: Docs
+        run: "node scripts/checks/docs-check.mjs --strict"
+      - name: Lint
+        run: "make lint"
+      - name: Typecheck
+        run: "make typecheck"
+      - name: Test
+        run: "make test"

@@ -1,0 +1,34 @@
+# dependencies and build output
+node_modules/
+dist/
+build/
+.next/
+.turbo/
+.expo/
+coverage/
+*.tsbuildinfo
+
+# python
+.venv/
+__pycache__/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# local SQLite data
+*.db
+*.sqlite3
+
+# environment — .env.example is the committed contract
+.env
+.env.*
+!.env.example
+
+# local tooling
+.DS_Store
+.vercel/
+temp/
+.claude/settings.local.json
+.claude/worktrees/
+.worktrees/
+.project-setup/
