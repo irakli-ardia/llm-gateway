@@ -41,12 +41,79 @@ reply = client.chat.completions.create(
 print(reply.choices[0].message.content)
 ```
 
-`model` is a catalog alias (`GET /v1/models`); the gateway sends the deployment's upstream model ID to KodikRouter. Every response has an `X-Request-ID` header; a successful completion also has `X-Gateway-Deployment`. Errors use the OpenAI envelope: 400 invalid request, 401 bad key, 404 unknown model, 504 upstream timeout, 502 upstream unreachable or invalid, and an upstream 4xx/5xx passed through with a generic message. M1 makes one non-streamed attempt; `stream: true` is rejected until M2, which adds fallback and usage recording.
+`model` is a catalog alias (`GET /v1/models`); the gateway sends the deployment's upstream model ID to KodikRouter. Every response has an `X-Request-ID` header; a successful completion and every started stream also have `X-Gateway-Deployment`, naming the deployment that answered.
+
+### Streaming
+
+```sh
+curl -N http://127.0.0.1:8000/v1/chat/completions \
+  -H "Authorization: Bearer $GATEWAY_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "smart-chat", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 50,
+       "stream": true, "stream_options": {"include_usage": true}}'
+```
+
+```python
+stream = client.chat.completions.create(
+    model="smart-chat", messages=[{"role": "user", "content": "Hello"}], max_tokens=50,
+    stream=True, stream_options={"include_usage": True},
+)
+for chunk in stream:
+    if chunk.choices:
+        print(chunk.choices[0].delta.content or "", end="")
+    elif chunk.usage:
+        print("\n", chunk.usage)
+```
+
+The response is `text/event-stream` with `Cache-Control: no-cache`, ending in `data: [DONE]`. A final usage-only chunk (`choices: []`) is sent only when `stream_options.include_usage` is true; the gateway always asks KodikRouter for usage so it can record it. `stream_options` without `stream: true` is a 400.
+
+### Fallback and errors
+
+Each alias lists its deployments in order (`backend/catalog.json`). The router tries each deployment once, in that order, and moves to the next only on an eligible failure before any output was sent. Once a stream's first chunk is relayed it is committed: no fallback after that. When every deployment fails, the last mapped error is returned. Errors use the OpenAI envelope with a generic message; upstream bodies are never passed on.
+
+| Upstream failure | Gateway status / `code` | Falls back |
+| --- | --- | --- |
+| timeout | 504 `upstream_timeout` | yes |
+| connection error; stream ended without `[DONE]` before its first chunk | 502 `upstream_unavailable` | yes |
+| HTTP or error event 429, 502, 503, 504 | same status, `upstream_error` | yes |
+| HTTP or error event 401, 403 (KodikRouter rejected the gateway's key) | 502 `upstream_auth_failed` | no |
+| HTTP or error event 400, 402, 404, 500 or any other status ≥ 400 | same status, `upstream_error` | no |
+| invalid JSON or shape, 1xx/3xx, error event without a usable code, `[DONE]` before any chunk | 502 `upstream_bad_response` | no |
+
+Gateway-side errors: 400 invalid request, 401 bad gateway key, 404 unknown model. A failure after a stream has committed keeps the text already sent, ends with one `data: {"error": {...}}` frame and no `[DONE]`; the HTTP status stays 200.
+
+### Fault injection demo
+
+`GATEWAY_FAULT=<deployment-id>:<status 400-599 or timeout>` makes the router fail that deployment just before calling it, so nothing is sent upstream. It is read at startup from the process environment or `.env`; an invalid value or unknown deployment stops startup, and an active fault logs one warning. Restart to toggle it.
+
+```sh
+GATEWAY_FAULT=smart-chat-primary:503 make start      # on: the primary always "returns" 503
+# observe, in a second terminal (GATEWAY_KEY = the key the seed printed):
+curl -si http://127.0.0.1:8000/v1/chat/completions \
+  -H "Authorization: Bearer $GATEWAY_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "smart-chat", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 50}' \
+  | grep -i x-gateway-deployment                        # X-Gateway-Deployment: smart-chat-fallback
+# needs the sqlite3 command-line tool (not installed by `make install`)
+sqlite3 backend/data/gateway.db \
+  "select attempt_no, deployment_id, upstream_status, outcome, injected, cost
+   from deployment_attempts order by id desc limit 2"
+# off: stop the server (Ctrl-C) and run `make start` without GATEWAY_FAULT
+```
+
+The request row is `success` with HTTP 200; attempt 1 is the injected 503 (`injected = 1`, 0/0 tokens, zero cost), attempt 2 is the fallback, priced from its own catalog entry.
+
+## Accounting and storage
+
+SQLite at `backend/data/gateway.db` (or `GATEWAY_DB_PATH`), changed only by Alembic migrations, which the seed applies.
+
+- `chat_requests`: one row per `POST /v1/chat/completions`, rejections included. The ID is the `X-Request-ID`; it holds key, alias, stream flag, start/finish time, latency, final deployment, HTTP status, `outcome` (`success`, `error`, `cancelled`, `rejected`; `NULL` while in flight), error code and `usage_complete`.
+- `deployment_attempts`: one row per deployment tried, numbered within the request. It copies the deployment's provider, upstream model, prices and currency, so later catalog edits never change history, and stores latency, upstream status, outcome, error code, `injected`, input/output tokens and cost.
+
+Money is exact: prices and costs are `Decimal` values stored as TEXT. One pure function computes `cost = (input_tokens × input_price + output_tokens × output_price) / 1,000,000`, with no rounding. Request totals are not stored; they are the sum of the request's attempts.
+
+Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never zero. A request is usage-complete only when every attempt has known usage, so a real failed attempt without reported usage marks the request incomplete even if the fallback succeeded. Injected faults count as known zero usage. Rejected requests (401, 400, unknown model) have no attempts and are complete. A stream cancelled by the client after its first chunk is finalized once as `cancelled`, keeping only usage already reported. A client that disconnects while the gateway is still waiting for the first upstream chunk can leave the request row unfinished (`outcome` and `finished_at` stay `NULL`).
 
 **Unverified catalog.** `backend/catalog.json` has `"verified": false`: its upstream model IDs, prices and currency are placeholders until checked against KodikRouter with a real key, and the server logs a warning at startup.
 
-Architecture, fault injection, storage and accounting policy land in this README during M2–M5.
-
 ## AI use
 
-Claude Code (Anthropic) generated the initial project scaffolding: this README skeleton, CI and Git hook configuration, check scripts and agent instructions. The repository owner reviewed the output and performs every commit. Claude Code also wrote the M1 application code and tests from an owner-approved plan, one step per session; each step passed `make check` and a scoped review before the owner committed it. Tests mock all provider traffic; the live KodikRouter check is still pending.
+Claude Code (Anthropic) generated the initial project scaffolding: this README skeleton, CI and Git hook configuration, check scripts and agent instructions. The repository owner reviewed the output and performs every commit. Claude Code also wrote the M1 and M2 application code and tests from owner-approved plans, one step per session; each step passed `make check` and a scoped review before the owner committed it. Tests mock all provider traffic; the live KodikRouter check is still pending.
