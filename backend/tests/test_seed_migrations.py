@@ -3,6 +3,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
@@ -10,6 +11,7 @@ from app.config import load_serve_settings
 from app.db import make_engine
 from app.keys.auth import key_digest
 from app.keys.models import GatewayKey
+from app.main import create_app
 from app.seed import migrate, seed
 
 DEMO_KEY_LINE = r"demo gateway key \(shown once\): (gw_\S+)"
@@ -124,3 +126,6 @@ def test_custom_db_path_is_shared_by_seed_and_serve_settings(
     ]
     [demo] = demo_keys(settings.db_path)
     assert demo.key_hash == key_digest(demo_secret)
+    with TestClient(create_app(settings)) as client:
+        response = client.get("/v1/models", headers={"Authorization": f"Bearer {demo_secret}"})
+    assert response.status_code == 200

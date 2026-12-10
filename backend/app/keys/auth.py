@@ -1,6 +1,13 @@
 import hashlib
 import secrets
 
+from fastapi import Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.errors import GatewayError
+from app.keys.models import GatewayKey, utcnow
+
 PREFIX_LENGTH = 10  # "gw_" plus 7 characters: enough to recognise a key, useless to use it
 
 
@@ -12,3 +19,18 @@ def new_key() -> tuple[str, str, str]:
     """Return (secret, display prefix, digest); only the prefix and digest are stored."""
     secret = "gw_" + secrets.token_urlsafe(32)
     return secret, secret[:PREFIX_LENGTH], key_digest(secret)
+
+
+def require_gateway_key(request: Request) -> int:
+    """Sync on purpose (runs in the threadpool); the transaction ends before any provider call."""
+    scheme, _, secret = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not secret.strip():
+        raise GatewayError(401, "invalid_api_key", "Missing or invalid gateway API key.")
+    with Session(request.app.state.engine) as session, session.begin():
+        key = session.scalars(
+            select(GatewayKey).where(GatewayKey.key_hash == key_digest(secret.strip()))
+        ).first()
+        if key is None or key.revoked_at is not None:
+            raise GatewayError(401, "invalid_api_key", "Missing or invalid gateway API key.")
+        key.last_used_at = utcnow()
+        return key.id
