@@ -4,7 +4,7 @@
 //   - every relative Markdown link points at a real file, and every #anchor at a real heading
 //   - entry points stay inside their line budgets (warnings; errors with --strict)
 //   - .agents/skills-index.md matches the installed skills (scripts/skills/index.mjs --check)
-//   - every package.json dependency is named in context/library-docs.md
+//   - every package.json and backend/pyproject.toml dependency is named in context/library-docs.md
 //
 //   docs-check.mjs [--root <dir>] [--strict]
 //
@@ -27,6 +27,10 @@ const SKIP_DIRS = new Set([
   "temp",
   "worktrees",
   ".worktrees",
+  ".venv",
+  ".mypy_cache",
+  ".pytest_cache",
+  ".ruff_cache",
 ]);
 // Upstream skills are vendored as-is; only the project's own workflow skills are checked.
 const OWN_SKILLS = new Set([
@@ -241,9 +245,32 @@ function checkSkillsIndex(root, errors, skipped) {
 
 // A dependency lands with its usage notes: each one is named in backticks in library-docs.md —
 // in a skill row, a docs-link row, or the tooling line. Workspace packages and @types are exempt.
+const NPM_MANIFESTS = ["package.json", "frontend/package.json"];
+const PYPROJECT = "backend/pyproject.toml";
+const READ_TOML =
+  "import json, sys, tomllib\nwith open(sys.argv[1], 'rb') as f: print(json.dumps(tomllib.load(f)))";
+const PEP508_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*/;
+
+function pyprojectDependencies(root) {
+  const result = spawnSync("python3", ["-I", "-c", READ_TOML, join(root, PYPROJECT)], {
+    encoding: "utf8",
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error(`${PYPROJECT} — reading it needs python3 >= 3.11 (tomllib)`);
+  }
+  const toml = JSON.parse(result.stdout);
+  const groups = Object.values(toml["dependency-groups"] ?? {}).flat();
+  return [...(toml.project?.dependencies ?? []), ...groups]
+    .filter((spec) => typeof spec === "string")
+    .map((spec) => PEP508_NAME.exec(spec.trim())?.[0])
+    .filter(Boolean);
+}
+
 function checkLibraryDocs(root, errors, skipped) {
   const docsPath = join(root, "context", "library-docs.md");
-  if (!existsSync(join(root, "package.json"))) {
+  const npm = NPM_MANIFESTS.filter((rel) => existsSync(join(root, rel)));
+  const hasPyproject = existsSync(join(root, PYPROJECT));
+  if (npm.length === 0 && !hasPyproject) {
     return;
   }
   if (!existsSync(docsPath)) {
@@ -251,14 +278,18 @@ function checkLibraryDocs(root, errors, skipped) {
     return;
   }
   const docs = readFileSync(docsPath, "utf8");
-  const manifests = filesNamed(root, (name) => name === "package.json").map((file) => ({
-    rel: relative(root, file).split(sep).join("/"),
-    json: JSON.parse(readFileSync(file, "utf8")),
-  }));
-  const local = new Set(manifests.map(({ json }) => json.name));
+  const manifests = npm.map((rel) => {
+    const json = JSON.parse(readFileSync(join(root, rel), "utf8"));
+    const deps = Object.keys({ ...json.dependencies, ...json.devDependencies });
+    return { rel, name: json.name, deps };
+  });
+  if (hasPyproject) {
+    manifests.push({ rel: PYPROJECT, name: undefined, deps: pyprojectDependencies(root) });
+  }
+  const local = new Set(manifests.map(({ name }) => name));
   const reported = new Set();
-  for (const { rel, json } of manifests) {
-    for (const name of Object.keys({ ...json.dependencies, ...json.devDependencies })) {
+  for (const { rel, deps } of manifests) {
+    for (const name of deps) {
       if (local.has(name) || name.startsWith("@types/") || reported.has(name)) {
         continue;
       }
