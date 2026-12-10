@@ -1,4 +1,5 @@
 import app.keys.models  # noqa: F401  (registers the tables on Base.metadata)
+import app.usage.models  # noqa: F401
 from alembic import context
 from app.config import db_path, load_env
 from app.db import Base, make_engine
