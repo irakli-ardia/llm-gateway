@@ -1,12 +1,15 @@
+import time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from app.chat import router as chat_router
 from app.chat.catalog import Catalog
 from app.chat.schemas import ChatRequest
 from app.errors import GatewayError
 from app.keys.auth import require_gateway_key
+from app.usage.ledger import start_request
 
 router = APIRouter(prefix="/v1")
 
@@ -26,12 +29,22 @@ async def chat_completions(
     body: ChatRequest,
     request: Request,
     response: Response,
-    _: Annotated[int, Depends(require_gateway_key)],
+    key_id: Annotated[int, Depends(require_gateway_key)],
 ) -> Any:
     if body.stream:
         raise GatewayError(400, "invalid_request_error", "Streaming is not supported yet.")
+    call = chat_router.Call(
+        request.app.state.engine,
+        request.state.request_id,
+        time.monotonic(),
+        request.app.state.settings.fault,
+    )
+    await run_in_threadpool(
+        start_request, call.engine, call.request_id, key_id, body.model, body.stream
+    )
+    request.state.chat_started = True  # from here the router finalizes the row, not middleware
     deployment, completion = await chat_router.complete(
-        body, request.app.state.catalog, request.app.state.providers
+        body, request.app.state.catalog, request.app.state.providers, call
     )
     response.headers["X-Gateway-Deployment"] = deployment.id
     # Rebuilt from the validated model: the alias replaces the upstream model, extras are dropped.

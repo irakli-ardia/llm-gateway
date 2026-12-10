@@ -33,4 +33,5 @@ def require_gateway_key(request: Request) -> int:
         if key is None or key.revoked_at is not None:
             raise GatewayError(401, "invalid_api_key", "Missing or invalid gateway API key.")
         key.last_used_at = utcnow()
+        request.state.key_id = key.id  # a rejected ledger row (e.g. 400) still names the key
         return key.id

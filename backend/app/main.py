@@ -1,10 +1,12 @@
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from app.chat.catalog import load_catalog
 from app.chat.routes import router as chat_router
@@ -12,8 +14,10 @@ from app.config import Settings, load_serve_settings
 from app.db import make_engine
 from app.errors import error_response, install_error_handlers
 from app.providers.kodikrouter import KodikRouter
+from app.usage.ledger import record_rejection
 
 logger = logging.getLogger(__name__)
+CHAT_PATH = "/v1/chat/completions"
 
 
 def create_app(
@@ -24,7 +28,13 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Re-read `.env` at startup so a token the seed just generated is served.
         app.state.settings = active = settings or load_serve_settings()
-        app.state.catalog = load_catalog()
+        app.state.catalog = catalog = load_catalog()
+        if (fault := active.fault) is not None:
+            ids = {d.id for m in catalog.models for d in m.deployments}
+            if fault.deployment_id not in ids:
+                raise RuntimeError("GATEWAY_FAULT names a deployment that is not in the catalog")
+            failure = "timeout" if fault.status is None else f"HTTP {fault.status}"
+            logger.warning("GATEWAY_FAULT active: %s fails with %s", fault.deployment_id, failure)
         app.state.engine = make_engine(active.db_path)
         try:
             # httpx retries nothing by default; the router owns every retry.
@@ -46,12 +56,30 @@ def create_app(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         request.state.request_id = rid = uuid.uuid4().hex
+        began = time.monotonic()
         try:
             response = await call_next(request)
         except Exception as exc:
             # Type only: an exception message may carry request content.
             logger.error("Unhandled %s in request %s", type(exc).__name__, rid)
             response = error_response(500, "Internal gateway error.", "server_error", None)
+        # A chat call rejected before the route started its row (bad key, invalid body).
+        state = request.state
+        if (
+            request.method == "POST"
+            and request.url.path == CHAT_PATH
+            and not getattr(state, "chat_started", False)
+        ):
+            await run_in_threadpool(
+                lambda: record_rejection(
+                    request.app.state.engine,
+                    rid,
+                    key_id=getattr(state, "key_id", None),
+                    http_status=response.status_code,
+                    error_code=getattr(state, "error_code", None),
+                    latency_ms=round((time.monotonic() - began) * 1000),
+                )
+            )
         response.headers["X-Request-ID"] = rid
         return response
 

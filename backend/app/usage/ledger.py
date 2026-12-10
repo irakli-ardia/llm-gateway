@@ -30,6 +30,33 @@ def start_request(
         )
 
 
+def record_rejection(
+    engine: Engine,
+    request_id: str,
+    *,
+    key_id: int | None,
+    http_status: int,
+    error_code: str | None,
+    latency_ms: int,
+) -> None:
+    """A chat call the route never started (auth or validation failed): zero attempts."""
+    now = utcnow()
+    with Session(engine) as session, session.begin():
+        session.add(
+            ChatRequest(
+                id=request_id,
+                key_id=key_id,
+                started_at=now,
+                finished_at=now,
+                latency_ms=latency_ms,
+                http_status=http_status,
+                outcome="rejected",
+                error_code=error_code,
+                usage_complete=True,
+            )
+        )
+
+
 def record_attempt(engine: Engine, attempt: DeploymentAttempt) -> None:
     """Store a finished attempt; cost and usage completeness are derived, never passed in."""
     with Session(engine) as session, session.begin():
@@ -68,7 +95,7 @@ def finish_request(
                 latency_ms=latency_ms,
                 deployment_id=deployment_id,
                 error_code=error_code,
-                usage_complete=all(known) if known else None,
+                usage_complete=all(known),  # no attempts: nothing unknown was sent upstream
             )
             .returning(ChatRequest.id)
         )

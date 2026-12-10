@@ -27,11 +27,13 @@ def _validation_message(exc: RequestValidationError) -> str:
 
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(GatewayError)
-    async def gateway_error(_: Request, exc: GatewayError) -> JSONResponse:
+    async def gateway_error(request: Request, exc: GatewayError) -> JSONResponse:
+        request.state.error_code = exc.code  # a rejected ledger row carries it
         return error_response(exc.status, exc.message, exc.type, exc.code)
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        request.state.error_code = "invalid_request_error"
         return error_response(
             400, _validation_message(exc), "invalid_request_error", "invalid_request_error"
         )

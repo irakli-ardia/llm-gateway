@@ -1,6 +1,7 @@
 """One root `.env` and one DB-path resolver, shared by the seed, Alembic and the app."""
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,10 +33,30 @@ def db_path(env: dict[str, str]) -> Path:
 
 
 @dataclass(frozen=True)
+class Fault:
+    """`GATEWAY_FAULT`: the router fails this deployment with `status` (None = timeout)."""
+
+    deployment_id: str
+    status: int | None
+
+
+def parse_fault(value: str) -> Fault | None:
+    if not value:
+        return None
+    deployment_id, _, failure = value.rpartition(":")
+    if deployment_id and failure == "timeout":
+        return Fault(deployment_id, None)
+    if deployment_id and re.fullmatch(r"[0-9]{3}", failure) and 400 <= int(failure) <= 599:
+        return Fault(deployment_id, int(failure))
+    raise RuntimeError("GATEWAY_FAULT must be <deployment-id>:<status 400-599 or timeout>")
+
+
+@dataclass(frozen=True)
 class Settings:
     kodikrouter_api_key: str = field(repr=False)
     admin_token: str = field(repr=False)
     db_path: Path
+    fault: Fault | None = None
 
 
 def load_serve_settings(env_file: Path = ENV_FILE) -> Settings:
@@ -44,4 +65,9 @@ def load_serve_settings(env_file: Path = ENV_FILE) -> Settings:
     missing = [name for name in SERVE_REQUIRED if not env.get(name)]
     if missing:
         raise RuntimeError(f"Missing required environment variable(s): {', '.join(missing)}")
-    return Settings(env["KODIKROUTER_API_KEY"], env["GATEWAY_ADMIN_TOKEN"], db_path(env))
+    return Settings(
+        env["KODIKROUTER_API_KEY"],
+        env["GATEWAY_ADMIN_TOKEN"],
+        db_path(env),
+        parse_fault(env.get("GATEWAY_FAULT", "")),
+    )

@@ -1,38 +1,157 @@
-"""Picks the deployment for an alias. M1 makes one attempt; M2 adds the fallback loop here."""
+"""Tries an alias's deployments in catalog order, maps failures, and records every attempt."""
 
+import logging
+import time
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import Engine
+from starlette.concurrency import run_in_threadpool
 
 from app.chat.catalog import Catalog, Deployment
 from app.chat.schemas import ChatRequest, Completion
+from app.config import Fault
 from app.errors import GatewayError
+from app.keys.models import utcnow
 from app.providers.base import Provider, UpstreamError
+from app.usage.ledger import finish_request, record_attempt
+from app.usage.models import DeploymentAttempt
 
+logger = logging.getLogger(__name__)
+
+FALLBACK_STATUSES = frozenset({429, 502, 503, 504})
 _FAILURES = {
-    "timeout": (504, "upstream_timeout", "Upstream provider timed out."),
-    "connection": (502, "upstream_unavailable", "Upstream provider is unreachable."),
-    "bad_response": (502, "upstream_bad_response", "Upstream provider sent an invalid response."),
+    "timeout": (504, "upstream_timeout", "Upstream provider timed out.", True),
+    "connection": (502, "upstream_unavailable", "Upstream provider is unreachable.", True),
+    "bad_response": (
+        502,
+        "upstream_bad_response",
+        "Upstream provider sent an invalid response.",
+        False,
+    ),
 }
 
 
-def _gateway_error(error: UpstreamError) -> GatewayError:
+@dataclass(frozen=True)
+class Call:
+    """One chat call being recorded: its request row already exists."""
+
+    engine: Engine
+    request_id: str
+    started: float  # time.monotonic() when the route started
+    fault: Fault | None
+
+
+def _classify(error: UpstreamError) -> tuple[GatewayError, bool]:
+    """The gateway error for an upstream failure and whether the next deployment may be tried."""
     if error.status is not None:
+        if error.status in (401, 403):  # the gateway's own upstream credential was rejected
+            message = "Upstream provider rejected the gateway's credentials."
+            return GatewayError(502, "upstream_auth_failed", message, "api_error"), False
         message = f"Upstream provider returned HTTP {error.status}."
-        return GatewayError(error.status, "upstream_error", message, "api_error")
-    status, code, message = _FAILURES[error.kind]
-    return GatewayError(status, code, message, "api_error")
+        gateway = GatewayError(error.status, "upstream_error", message, "api_error")
+        return gateway, error.status in FALLBACK_STATUSES
+    status, code, message, fallback = _FAILURES[error.kind]
+    return GatewayError(status, code, message, "api_error"), fallback
+
+
+def _ms(since: float) -> int:
+    return round((time.monotonic() - since) * 1000)
+
+
+def _attempt(
+    call: Call, no: int, deployment: Deployment, currency: str, started_at: datetime, began: float
+) -> DeploymentAttempt:
+    return DeploymentAttempt(
+        request_id=call.request_id,
+        attempt_no=no,
+        provider=deployment.provider,
+        deployment_id=deployment.id,
+        upstream_model=deployment.upstream_model,
+        input_price_per_1m=deployment.input_price_per_1m,
+        output_price_per_1m=deployment.output_price_per_1m,
+        currency=currency,
+        started_at=started_at,
+        finished_at=utcnow(),
+        latency_ms=_ms(began),
+        injected=False,
+    )
+
+
+async def _finish(
+    call: Call,
+    outcome: str,
+    http_status: int,
+    error_code: str | None = None,
+    deployment_id: str | None = None,
+    final_attempt: DeploymentAttempt | None = None,
+) -> None:
+    await run_in_threadpool(
+        lambda: finish_request(
+            call.engine,
+            call.request_id,
+            outcome=outcome,
+            http_status=http_status,
+            latency_ms=_ms(call.started),
+            deployment_id=deployment_id,
+            error_code=error_code,
+            final_attempt=final_attempt,
+        )
+    )
 
 
 async def complete(
-    request: ChatRequest, catalog: Catalog, providers: Mapping[str, Provider]
+    request: ChatRequest, catalog: Catalog, providers: Mapping[str, Provider], call: Call
 ) -> tuple[Deployment, Completion]:
     deployments = catalog.deployments(request.model)
     if deployments is None:
+        await _finish(call, outcome="rejected", http_status=404, error_code="model_not_found")
         raise GatewayError(404, "model_not_found", "The requested model does not exist.")
-    deployment = deployments[0]
-    try:
-        completion = await providers[deployment.provider].complete(
-            deployment.upstream_model, request
+    for no, deployment in enumerate(deployments, start=1):
+        started_at, began = utcnow(), time.monotonic()
+        fault = call.fault if call.fault and call.fault.deployment_id == deployment.id else None
+        try:
+            if fault is not None:  # raised just before the provider call; nothing is sent
+                if fault.status is None:
+                    raise UpstreamError("timeout")
+                raise UpstreamError("status", fault.status)
+            completion = await providers[deployment.provider].complete(
+                deployment.upstream_model, request
+            )
+        except UpstreamError as error:
+            gateway, fallback = _classify(error)
+            attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
+            attempt.outcome, attempt.error_code = "error", gateway.code
+            attempt.upstream_status, attempt.injected = error.status, fault is not None
+            if fault is not None:  # nothing was sent: known zero usage
+                attempt.input_tokens = attempt.output_tokens = 0
+            logger.warning(
+                "Request %s: deployment %s failed: %s", call.request_id, deployment.id, gateway.code
+            )
+            if fallback and no < len(deployments):
+                await run_in_threadpool(record_attempt, call.engine, attempt)
+                continue
+            await _finish(
+                call,
+                outcome="error",
+                http_status=gateway.status,
+                deployment_id=deployment.id,
+                error_code=gateway.code,
+                final_attempt=attempt,
+            )
+            raise gateway from None
+        attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
+        attempt.outcome, attempt.upstream_status = "success", 200
+        if completion.usage is not None:
+            attempt.input_tokens = completion.usage.prompt_tokens
+            attempt.output_tokens = completion.usage.completion_tokens
+        await _finish(
+            call,
+            outcome="success",
+            http_status=200,
+            deployment_id=deployment.id,
+            final_attempt=attempt,
         )
-    except UpstreamError as error:
-        raise _gateway_error(error) from None
-    return deployment, completion
+        return deployment, completion
+    raise AssertionError("a catalog alias always has at least one deployment")
