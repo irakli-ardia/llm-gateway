@@ -11,6 +11,7 @@ from app.chat.routes import router as chat_router
 from app.config import Settings, load_serve_settings
 from app.db import make_engine
 from app.errors import error_response, install_error_handlers
+from app.providers.kodikrouter import KodikRouter
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,9 @@ def create_app(
             # httpx retries nothing by default; the router owns every retry.
             async with httpx.AsyncClient(transport=upstream_transport) as client:
                 app.state.http = client
+                app.state.providers = {
+                    "kodikrouter": KodikRouter(client, active.kodikrouter_api_key)
+                }
                 yield
         finally:
             app.state.engine.dispose()
