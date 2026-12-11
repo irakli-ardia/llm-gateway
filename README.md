@@ -13,10 +13,10 @@ Prerequisites: Python 3.11+ with `uv`, Node 22+ with npm, and `make`. Docker Com
 ```sh
 cp .env.example .env      # then set KODIKROUTER_API_KEY
 make install              # locked installs: uv sync --locked, npm ci --ignore-scripts
-make start                # seeds, then serves the API on http://127.0.0.1:8000
+make start                # builds the console, seeds, then serves API and console on http://127.0.0.1:8000
 ```
 
-`make start` runs `python -m app.seed` first: it applies the migrations, appends a generated `GATEWAY_ADMIN_TOKEN` to `.env` if absent, and creates a `demo` gateway key. New secrets are printed once; only the key's SHA-256 digest is stored. Re-running it changes nothing.
+`make start` runs `npm run build`, then `python -m app.seed`: it applies the migrations, appends a generated `GATEWAY_ADMIN_TOKEN` to `.env` if absent, and creates a `demo` gateway key. New secrets are printed once; only the key's SHA-256 digest is stored. Re-running it changes nothing.
 
 Lockfiles: after editing dependencies, re-lock with `cd backend && uv lock` or `cd frontend && npm install --ignore-scripts`, then commit `uv.lock` / `package-lock.json`.
 
@@ -103,10 +103,11 @@ The request row is `success` with HTTP 200; attempt 1 is the injected 503 (`inje
 
 ## Operator console
 
-`make dev` serves the API and the Vite console (Vite proxies `/admin` and `/v1`). The console has two tabs.
+`make dev` serves the API and the Vite console (Vite proxies `/admin` and `/v1`). The console has three tabs.
 
 - **Keys**: paste `GATEWAY_ADMIN_TOKEN` at the gate. Create a key (the `gw_…` secret is shown once, with Copy and Dismiss), list keys (revoked ones included) and revoke after an inline confirmation. Revocation applies on the key's next call.
 - **Playground**: paste a gateway key (kept in the screen's state only), load the models, send a streamed or non-streamed chat call. Deltas appear as they arrive. **Stop** aborts the fetch, which exercises the cancellation path: the text received so far is kept, and the request is recorded as `cancelled`. After the call, the panel shows the recorded provider, deployment, tokens, cost, latency and attempts for that `X-Request-ID`. Finalization after Stop is asynchronous, so the panel may say "not finished yet" until you press Refresh. A Stop before the response headers arrive shows no detail. A usage label tells apart complete usage, partial usage and usage not reported.
+- **Usage**: filters (UTC start and end dates, both included; default is today and the previous six days; at most 366 days), key, model and group by day, model or key. It shows total tiles (requests, in-flight, incomplete usage, tokens, cost), a daily-requests chart with a data-table alternative, a group table when grouped by model or key, per-provider error rates (failed attempts over failed plus successful; cancelled attempts are excluded) and the recent requests with Load more. Loading, empty, error (with Retry) and success states are shown. A cost with no known usage shows as unknown, never zero.
 
 Credentials: the admin token lives in React memory only, so a reload asks for it again, and any admin 401 returns to the gate. A gateway key is never accepted on `/admin/*`, and the admin token is never accepted on `/v1/*`. Neither, nor any prompt or output, is logged.
 
@@ -117,9 +118,13 @@ Admin API (all need `Authorization: Bearer $GATEWAY_ADMIN_TOKEN`; errors use the
 | `POST /admin/keys` `{"name": "…"}` | 201 with the key and its `secret` (returned only here) |
 | `GET /admin/keys` | `{"data": [...]}`, newest first, never the secret or digest |
 | `DELETE /admin/keys/{id}` | 200 with the key; revoking twice leaves the row unchanged; unknown ID 404 `key_not_found` |
+| `GET /admin/usage?from&to&key_id&model&group_by` | totals, zero-filled daily `series`, `groups` (only for `group_by=model\|key`), `providers` error rates and the catalog `aliases`; dates are `YYYY-MM-DD` UTC and both ends are inclusive; invalid input is rejected with the error envelope |
+| `GET /admin/requests?from&to&key_id&model&status&limit&before` | `{"data": [...], "next_before"}`, newest first; `status` is `success`, `error`, `cancelled`, `rejected` or `in_flight`; `limit` 1 to 100 (default 50); pass `next_before` back as `before` for the next page (`null` on the last) |
 | `GET /admin/requests/{id}` | one request, its attempts and the totals over attempts with known usage (`null` if none); unknown ID 404 `request_not_found`; an in-flight row has `outcome: null` |
 
 Costs in responses are exact decimal strings in plain notation, never rounded. Timestamps are ISO 8601 UTC with `Z`.
+
+`make start` serves the built console from `frontend/dist` at `/` on the same origin as the API, so the console needs no Vite or proxy; unknown `/v1/...` and `/admin/...` paths still return the JSON error envelope. `make dev` serves the console through Vite instead. If `frontend/dist` is missing the API runs without the console. Usage is computed in Python over the filtered rows, which suits demo-sized data.
 
 Frontend notes: no runtime dependencies were added. `src/sse.ts` is a hand-written SSE decoder; `src/api.ts` exports `apiFetch`, `apiError` (reused by the chat client) and `describe` (turns an error into display text); `sendChat` returns `{requestId, text, stopped}`. `src/styles.css` is a visual-only stylesheet.
 
@@ -129,7 +134,7 @@ Frontend notes: no runtime dependencies were added. `src/sse.ts` is a hand-writt
 cd backend && uv run python -m tests.mock_serve   # 127.0.0.1:8000, own DB backend/data/mock.db
 ```
 
-Stop the API started by `make dev` or `make start` first: both use `127.0.0.1:8000`. Start the console with `cd frontend && npm run dev`. Test-only: it serves the app over a mocked upstream with canned completions and a slow stream (15 words, 0.3 s apart, then usage). It reads `GATEWAY_ADMIN_TOKEN` and optional `GATEWAY_FAULT` from `.env` or the environment, and uses a placeholder upstream key. It is for checking the console in a browser, not a substitute for the live check.
+Stop the API started by `make dev` or `make start` first: both use `127.0.0.1:8000`. Start the console with `cd frontend && npm run dev`, or build it first (`cd frontend && npm run build`) and open `http://127.0.0.1:8000`. On first start it adds a small known set of requests so the Usage screen has data. Test-only: it serves the app over a mocked upstream with canned completions and a slow stream (15 words, 0.3 s apart, then usage). It reads `GATEWAY_ADMIN_TOKEN` and optional `GATEWAY_FAULT` from `.env` or the environment, and uses a placeholder upstream key. It is for checking the console in a browser, not a substitute for the live check.
 
 ## Accounting and storage
 
