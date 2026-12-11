@@ -29,7 +29,7 @@ Small sessions: plan one milestone with `/architect` into `context/plans/<slug>.
 
 ## Rules
 
-- Only the router retries: each deployment once, in catalog order; fallback only on timeout/429/502/503/504 before output commits (routing tests).
+- Only the router retries: each deployment is tried at most once, in catalog order; a circuit breaker may skip a deployment and a strategy may reorder them; fallback only on timeout/429/502/503/504 before output commits (routing tests).
 - Money: `Decimal` from strings, TEXT columns, one pure cost function; missing usage is null, not zero (cost tests).
 - Never log credentials (gateway keys, admin token, `KODIKROUTER_API_KEY`), prompts or outputs. The API may return model output and shows a new gateway key once; store only its SHA-256 digest; constant-time admin check (auth tests).
 - Schema changes only via Alembic migrations; no `create_all` on startup.
