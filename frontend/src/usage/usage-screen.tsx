@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch, describe, isRecord } from "../api";
 import { DailyChart } from "./daily-chart";
 import { RequestsTable } from "./requests-table";
@@ -111,6 +111,10 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [moreError, setMoreError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  // A Load more answer is dropped when the query changed while it was in flight.
+  const latest = useRef(query);
+  latest.current = query;
 
   const fail = useCallback(
     (e: unknown, show: (message: string) => void) => {
@@ -128,6 +132,7 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
     setData(null);
     setError(null);
     setMoreError(null);
+    setLoadingMore(false);
     Promise.all([
       fetchUsage(token, query.filters, abort.signal),
       fetchRequests(token, query.filters, null, abort.signal),
@@ -146,15 +151,25 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
   }, [token]);
 
   async function more() {
-    if (data?.nextBefore == null) {
+    if (data?.nextBefore == null || loadingMore) {
       return;
     }
+    const started = query;
     setMoreError(null);
+    setLoadingMore(true);
     try {
       const page = await fetchRequests(token, filters, data.nextBefore);
-      setData((d) => d && { ...d, rows: [...d.rows, ...page.rows], nextBefore: page.nextBefore });
+      if (latest.current === started) {
+        setData((d) => d && { ...d, rows: [...d.rows, ...page.rows], nextBefore: page.nextBefore });
+      }
     } catch (e) {
-      fail(e, setMoreError);
+      if (latest.current === started) {
+        fail(e, setMoreError);
+      }
+    } finally {
+      if (latest.current === started) {
+        setLoadingMore(false);
+      }
     }
   }
 
@@ -220,7 +235,7 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
         </div>
         {moreError && <p role="alert">Could not load more: {moreError}</p>}
         {nextBefore !== null && (
-          <button type="button" onClick={() => void more()}>
+          <button type="button" disabled={loadingMore} onClick={() => void more()}>
             Load more
           </button>
         )}

@@ -128,6 +128,35 @@ describe("usage screen", () => {
     await waitFor(() => expect(requestRows()).toHaveLength(2));
   });
 
+  it("disables Load more while a page loads and drops it after a filter change", async () => {
+    let release: (r: Response) => void = () => {};
+    let calls = 0;
+    serve({
+      "/admin/usage": () => Response.json(USAGE),
+      "/admin/requests": () =>
+        calls++ === 0
+          ? Response.json({ data: [row("r1")], next_before: "c1" })
+          : Response.json({ data: [row("n1")], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    const button = await screen.findByRole("button", { name: "Load more" });
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    );
+    fireEvent.click(button);
+    expect(button.hasAttribute("disabled")).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "model" } });
+    await waitFor(() => expect(requestRows()).toHaveLength(2));
+    release(Response.json({ data: [row("stale")], next_before: null }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(requestRows()).toHaveLength(2);
+  });
+
   it("shows an error with Retry and recovers", async () => {
     let fail = true;
     serve({

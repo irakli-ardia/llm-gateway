@@ -74,7 +74,8 @@ def usage_summary(
         by_request: dict[str, list[DeploymentAttempt]] = {r.id: [] for r in requests}
         for attempt in session.scalars(
             select(DeploymentAttempt)
-            .where(DeploymentAttempt.request_id.in_(by_request))
+            .join(ChatRequest, ChatRequest.id == DeploymentAttempt.request_id)
+            .where(*where)
             .order_by(DeploymentAttempt.request_id, DeploymentAttempt.attempt_no)
         ):
             by_request[attempt.request_id].append(attempt)
