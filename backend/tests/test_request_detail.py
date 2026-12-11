@@ -10,10 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from test_admin_requests import DAY, seed
 
 from app.config import Fault, Settings
 from app.db import make_engine
 from app.main import create_app
+from app.usage.detail import request_detail
 from app.usage.models import DeploymentAttempt
 
 PATH = "/v1/chat/completions"
@@ -135,6 +137,25 @@ def test_injected_failure_then_fallback(make_api: Callable[..., TestClient], db:
     assert body["cost"] == "0.0000001"  # plain notation, never "1E-7"
     assert Decimal(body["cost"]) == stored_cost(db, body["id"])
     assert body["started_at"].endswith("Z") and body["finished_at"].endswith("Z")
+
+
+def test_request_cost_keeps_every_digit_beyond_28_and_unknown_stays_null(db: Path) -> None:
+    big, tiny = Decimal("0.1"), Decimal("0." + "0" * 29 + "1")  # the sum needs 30 digits
+    seed(db, [
+        {"id": "x", "started_at": DAY, "outcome": "success", "usage_complete": False,
+         "attempts": [("p1", "success", 1, big), ("p1", "error", None, None),
+                      ("p2", "success", 1, tiny)]},
+        {"id": "u", "started_at": DAY, "outcome": "error", "usage_complete": False,
+         "attempts": [("p1", "error", None, None)]},
+    ])  # fmt: skip
+    engine = make_engine(db)
+    try:
+        known, unknown = request_detail(engine, "x"), request_detail(engine, "u")
+    finally:
+        engine.dispose()
+    assert known is not None and unknown is not None
+    assert known["cost"] == Decimal("0.100000000000000000000000000001")
+    assert unknown["cost"] is None
 
 
 def test_fallback_without_usage_is_partial(make_api: Callable[..., TestClient]) -> None:

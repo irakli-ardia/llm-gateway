@@ -57,6 +57,11 @@ def test_cost_is_exact_and_unknown_usage_stays_unknown() -> None:
     assert cost(10, None, PRICE_IN, PRICE_OUT) is None
 
 
+def test_cost_is_exact_beyond_28_digits() -> None:
+    price = Decimal("1." + "0" * 28 + "1")  # 30 significant digits
+    assert cost(1, 0, price, Decimal(0)) == Decimal("0.00000" + "1" + "0" * 28 + "1")
+
+
 def test_migration_matches_models(db: Path) -> None:
     engine = make_engine(db)
     try:

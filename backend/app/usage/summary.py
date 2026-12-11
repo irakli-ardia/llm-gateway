@@ -32,13 +32,12 @@ def _totals(rows: Rows) -> dict[str, Any]:
     attempts = [a for _, group in rows for a in group]
     tokens_in = _known_sum(a.input_tokens for a in attempts)
     tokens_out = _known_sum(a.output_tokens for a in attempts)
-    known = [t for t in (tokens_in, tokens_out) if t is not None]
     return {
         "requests": len(rows),
         "incomplete": sum(1 for request, _ in rows if not request.usage_complete),
         "input_tokens": tokens_in,
         "output_tokens": tokens_out,
-        "total_tokens": sum(known) if known else None,
+        "total_tokens": None if tokens_in is None or tokens_out is None else tokens_in + tokens_out,
         "cost": _known_sum(a.cost for a in attempts),
         "currency": attempts[-1].currency if attempts else None,  # one catalog currency
     }

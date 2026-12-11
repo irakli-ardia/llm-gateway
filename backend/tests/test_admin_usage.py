@@ -51,7 +51,8 @@ def test_totals_series_and_providers(api: TestClient) -> None:
     assert body["aliases"] == ["smart-chat"] and "groups" not in body
     totals = body["totals"]
     assert totals["requests"] == 5 and totals["in_flight"] == 1 and totals["incomplete"] == 2
-    assert [totals[k] for k in ("input_tokens", "output_tokens", "total_tokens")] == [15, None, 15]
+    tokens = [totals[k] for k in ("input_tokens", "output_tokens", "total_tokens")]
+    assert tokens == [15, None, None]  # total is null unless both sides are known
     assert totals["cost"] == "0.0000003" and totals["currency"] == "USD"
     assert body["series"] == [
         {"date": "2026-12-09", "requests": 1},
@@ -69,6 +70,17 @@ def test_unknown_is_null_and_zero_denominator(api: TestClient) -> None:
     assert body["providers"] == [] and body["totals"]["requests"] == 0
     only_cancel = get(api, **{"from": "2026-12-10", "to": "2026-12-10"}).json()["providers"]
     assert [p["error_rate"] for p in only_cancel if p["provider"] == "p2"] == [0.0]
+
+
+def test_total_cost_keeps_every_digit_beyond_28(api: TestClient, db: Path) -> None:
+    big, tiny = Decimal("0.1"), Decimal("0." + "0" * 29 + "1")  # the sum needs 30 digits
+    seed(db, [
+        {"id": f"x{n}", "started_at": DAY, "outcome": "success", "usage_complete": True,
+         "alias": "exact-chat", "attempts": [("p1", "success", 1, cost)]}
+        for n, cost in enumerate((big, tiny))
+    ])  # fmt: skip
+    totals = get(api, model="exact-chat").json()["totals"]
+    assert totals["cost"] == "0.100000000000000000000000000001"
 
 
 def test_filter_by_model(api: TestClient) -> None:

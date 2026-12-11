@@ -1,12 +1,13 @@
 """One request's recorded accounting (plain sync read; call through the threadpool)."""
 
 from collections.abc import Iterable
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any, TypeVar
 
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from app.usage.cost import EXACT
 from app.usage.models import ChatRequest, DeploymentAttempt
 
 N = TypeVar("N", int, Decimal)
@@ -15,7 +16,8 @@ N = TypeVar("N", int, Decimal)
 def _known_sum(values: Iterable[N | None]) -> N | None:
     """Sum of the known values; None when none is known (unknown never becomes zero)."""
     known = [v for v in values if v is not None]
-    return sum(known[1:], known[0]) if known else None
+    with localcontext(EXACT):
+        return sum(known[1:], known[0]) if known else None
 
 
 def request_detail(engine: Engine, request_id: str) -> dict[str, Any] | None:
