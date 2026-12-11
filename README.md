@@ -219,7 +219,7 @@ The evidence is automated and mocked: the SDK test (`backend/tests/test_sdk.py`)
 
 | Item | Status |
 | --- | --- |
-| Whole-repository audit | not run |
+| Whole-repository audit | run, verdict Partial (not Complete): 0 Critical, High or Medium findings and 10 Low (1 confirmed, 9 suspected), none fixed; 44 of 44 units inspected; 35 of 136 items independently reviewed, 101 unreviewed (tests and trivial files excluded by approval, lockfiles as boundary); independence attested, not cryptographically proven |
 | Live KodikRouter check | not run |
 | CI | not checked (the workflow has not been run from here) |
 | `docs-check --strict` | passes locally (see the progress tracker for the last run) |
