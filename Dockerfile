@@ -15,5 +15,8 @@ COPY backend ./
 COPY --from=frontend /app/frontend/dist /app/frontend/dist
 # The app reads `.env` at /app/.env (mounted by Compose); the database lives in /data.
 ENV PATH="/app/backend/.venv/bin:$PATH" GATEWAY_DB_PATH=/data/gateway.db
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app \
+    && mkdir /data && chown app /data
+USER app
 EXPOSE 8000
 CMD ["uvicorn", "--factory", "app.main:create_app", "--host", "0.0.0.0", "--port", "8000"]
