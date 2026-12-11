@@ -58,6 +58,8 @@ class Settings:
     admin_token: str = field(repr=False)
     db_path: Path
     fault: Fault | None = None
+    openai_compat_api_key: str = field(default="", repr=False)
+    openai_compat_base_url: str = ""
 
 
 def load_serve_settings(env_file: Path = ENV_FILE) -> Settings:
@@ -76,4 +78,6 @@ def load_serve_settings(env_file: Path = ENV_FILE) -> Settings:
         env["GATEWAY_ADMIN_TOKEN"],
         db_path(env),
         fault,
+        env.get("OPENAI_COMPAT_API_KEY", ""),
+        env.get("OPENAI_COMPAT_BASE_URL", ""),
     )

@@ -31,7 +31,7 @@ class Deployment(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: str = Field(min_length=1)
-    provider: Literal["kodikrouter"]
+    provider: Literal["kodikrouter", "openai-compat"]
     upstream_model: str = Field(min_length=1)
     input_price_per_1m: Price
     output_price_per_1m: Price

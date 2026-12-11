@@ -19,6 +19,7 @@ from app.keys.routes import router as keys_router
 from app.logging_setup import configure_access_log
 from app.metrics import router as metrics_router
 from app.providers.kodikrouter import KodikRouter
+from app.providers.openai_compat import OpenAICompat
 from app.usage.ledger import record_rejection
 from app.usage.routes import router as usage_router
 
@@ -44,6 +45,15 @@ def create_app(
                 raise RuntimeError("GATEWAY_FAULT names a deployment that is not in the catalog")
             failure = "timeout" if fault.status is None else f"HTTP {fault.status}"
             logger.warning("GATEWAY_FAULT active: %s fails with %s", fault.deployment_id, failure)
+        uses_compat = any(
+            d.provider == "openai-compat" for m in catalog.models for d in m.deployments
+        )
+        compat = active.openai_compat_api_key and active.openai_compat_base_url
+        if uses_compat and not compat:
+            raise RuntimeError(
+                "The catalog uses openai-compat: set OPENAI_COMPAT_API_KEY "
+                "and OPENAI_COMPAT_BASE_URL."
+            )
         # Mounted at startup, after every route, so API paths win and unknown /v1 and
         # /admin paths keep the JSON envelope.
         if (static_dir / "index.html").is_file():
@@ -56,6 +66,10 @@ def create_app(
                 app.state.providers = {
                     "kodikrouter": KodikRouter(client, active.kodikrouter_api_key)
                 }
+                if compat:
+                    app.state.providers["openai-compat"] = OpenAICompat(
+                        client, active.openai_compat_api_key, active.openai_compat_base_url
+                    )
                 yield
         finally:
             app.state.engine.dispose()
