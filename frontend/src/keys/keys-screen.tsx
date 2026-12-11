@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { ApiError, apiFetch, isRecord } from "../api";
+import { ApiError, apiFetch, describe, isRecord } from "../api";
 
 type Key = {
   id: number;
@@ -38,13 +38,6 @@ function parseKey(value: unknown): Key {
 
 /** "2026-12-11T09:30:00.123Z" → "2026-12-11 09:30:00 UTC"; the gateway always sends UTC. */
 const utc = (iso: string) => `${iso.slice(0, 19).replace("T", " ")} UTC`;
-
-function describe(error: unknown): string {
-  if (error instanceof ApiError) {
-    return `${error.message} (HTTP ${error.status}${error.code ? `, ${error.code}` : ""})`;
-  }
-  return error instanceof Error ? error.message : String(error);
-}
 
 export function KeysScreen({ token, onUnauthorized }: Props) {
   const [keys, setKeys] = useState<Key[] | null>(null);

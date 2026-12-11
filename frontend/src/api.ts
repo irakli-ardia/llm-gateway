@@ -54,3 +54,11 @@ export async function apiError(response: Response, requestId: string | null): Pr
   const message = typeof error.message === "string" ? error.message : fallback;
   return new ApiError(response.status, code, message, requestId);
 }
+
+/** A user-facing message: the gateway's message with its status and code, or any other error's. */
+export function describe(error: unknown): string {
+  if (error instanceof ApiError) {
+    return `${error.message} (HTTP ${error.status}${error.code ? `, ${error.code}` : ""})`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}

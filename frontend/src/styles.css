@@ -1,0 +1,373 @@
+/* Console look. Selectors target the semantic markup and ARIA state the screens already render. */
+:root {
+  --canvas: #f6f6f7;
+  --surface: #ffffff;
+  --ink: #18181b;
+  --muted: #52525b;
+  --faint: #71717a;
+  --line: #e4e4e7;
+  --field: #d4d4d8;
+  --accent: #2f62d4;
+  --accent-hover: #2752b3;
+  --accent-soft: #eef3fc;
+  --danger: #b42318;
+  --danger-soft: #fef3f2;
+  --radius: 10px;
+  --sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font: 400 1rem / 1.55 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+main {
+  max-width: 72rem;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: clamp(1rem, 4vw, 3rem);
+}
+
+h1 {
+  margin: 0 0 1.25rem;
+  font-size: clamp(1.5rem, 3vw, 1.875rem);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+h2 {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+  letter-spacing: -0.01em;
+}
+
+h3 {
+  margin: 1.75rem 0 0.5rem;
+  font-size: 1rem;
+}
+
+p {
+  margin: 0 0 1rem;
+}
+
+/* Panels: the sign-in form and each screen. */
+main > form,
+main > div > section {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: clamp(1rem, 3vw, 2rem);
+  box-shadow: 0 12px 32px -20px rgb(24 24 27 / 0.18);
+}
+
+/* Fields and controls. */
+label {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+input:not([type="checkbox"]),
+select,
+textarea,
+button {
+  min-height: 2.5rem;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.9375rem;
+}
+
+input:not([type="checkbox"]),
+select,
+textarea {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--field);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+#gateway-key,
+#key-name,
+#admin-token {
+  width: min(100%, 22rem);
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+input[type="checkbox"] {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+label:has(> input[type="checkbox"]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--ink);
+}
+
+button {
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--field);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    transform 120ms ease;
+}
+
+button:where(:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button:where(:hover:not(:disabled)) {
+  background: #f4f4f5;
+}
+
+button:where(:active:not(:disabled)) {
+  transform: translateY(1px);
+}
+
+button[type="submit"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+button[type="submit"]:where(:hover:not(:disabled)) {
+  background: var(--accent-hover);
+}
+
+button[aria-label^="Revoke"] {
+  border-color: #f3c1bc;
+  color: var(--danger);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Section tabs; the selected one is marked by weight and underline, not colour alone. */
+nav {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+
+nav button[aria-pressed] {
+  min-height: 2.75rem;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+nav button[aria-pressed]:where(:hover) {
+  background: transparent;
+  color: var(--ink);
+}
+
+nav button[aria-pressed="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Rows of label + control wrap instead of overflowing. */
+section form {
+  margin-bottom: 1.25rem;
+}
+
+form:has(> input),
+form p,
+section > p:has(> input) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+/* Messages. */
+[role="alert"] {
+  padding: 0.625rem 0.875rem;
+  border: 1px solid #f6cfca;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+form > h2,
+form > [role="alert"] {
+  flex-basis: 100%;
+}
+
+[role="alert"] p {
+  margin: 0 0 0.5rem;
+}
+
+[role="status"] {
+  color: var(--faint);
+  font-size: 0.875rem;
+}
+
+/* Kept in the accessibility tree so a later "Copied." is still announced. */
+[role="status"]:empty {
+  margin: 0;
+}
+
+code {
+  padding: 0.125rem 0.375rem;
+  border-radius: 4px;
+  background: #f4f4f5;
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+}
+
+/* The one-time secret. */
+section[aria-label="New key secret"] {
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid #cfdcf6;
+  border-radius: 8px;
+  background: var(--accent-soft);
+}
+
+section[aria-label="New key secret"] code {
+  display: inline-block;
+  margin-right: 0.5rem;
+  background: var(--surface);
+  word-break: break-all;
+}
+
+/* Playground output. */
+[aria-live] {
+  min-height: 4.5rem;
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+[aria-live] + [role] {
+  margin-top: 0.75rem;
+}
+
+[aria-live] [role="status"] {
+  margin: 0;
+}
+
+/* Request detail, nested in the Playground panel. */
+section section[aria-labelledby] {
+  margin-top: 1.75rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--line);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.375rem 1.5rem;
+  margin: 0 0 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+dt {
+  color: var(--faint);
+  font-size: 0.875rem;
+}
+
+dd {
+  margin: 0;
+}
+
+/* Tables scroll inside their own wrapper, never the page. */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+caption {
+  padding: 0.625rem 0.75rem;
+  font-weight: 600;
+  text-align: left;
+}
+
+th,
+td {
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+}
+
+th {
+  background: #fafafa;
+  color: var(--faint);
+  font-weight: 600;
+}
+
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+div:has(> table) {
+  margin-bottom: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+@media (max-width: 48rem) {
+  th,
+  td {
+    padding: 0.5rem;
+    white-space: normal;
+  }
+
+  input:not([type="checkbox"]),
+  select,
+  button {
+    min-height: 2.75rem;
+  }
+
+  dl {
+    grid-template-columns: 1fr;
+    gap: 0.125rem;
+  }
+
+  dd + dt {
+    margin-top: 0.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+}
