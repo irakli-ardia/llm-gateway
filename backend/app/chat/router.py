@@ -1,4 +1,4 @@
-"""Tries an alias's deployments in catalog order, maps failures, and records every attempt."""
+"""Tries an alias's deployments in strategy order, maps failures, and records every attempt."""
 
 import logging
 import time
@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from app.chat.breaker import breaker_for
 from app.chat.catalog import Catalog, Deployment
 from app.chat.schemas import ChatRequest, Chunk, Completion
+from app.chat.strategy import order
 from app.config import Fault
 from app.errors import GatewayError
 from app.keys.models import utcnow
@@ -122,10 +123,11 @@ async def _route(
 
     Returns the winner, its unfinished attempt row, its monotonic start and what `send` returned.
     """
-    deployments = catalog.deployments(request.model)
-    if deployments is None:
+    model = catalog.model(request.model)
+    if model is None:
         await _finish(call, outcome="rejected", http_status=404, error_code="model_not_found")
         raise GatewayError(404, "model_not_found", "The requested model does not exist.")
+    deployments = order(call.engine, model)
     breaker = breaker_for(call.engine)
     for no, deployment in enumerate(deployments, start=1):
         started_at, began = utcnow(), time.monotonic()

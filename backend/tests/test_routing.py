@@ -345,3 +345,52 @@ def test_failing_attempt_record_still_finalizes_the_request(
         "internal_error",
     )
     assert request.finished_at is not None
+
+
+def _use_strategy(monkeypatch: pytest.MonkeyPatch, strategy: str) -> None:
+    from app.chat.catalog import load_catalog
+
+    catalog = load_catalog()
+    models = [m.model_copy(update={"strategy": strategy}) for m in catalog.models]
+    patched = catalog.model_copy(update={"models": models})
+    monkeypatch.setattr("app.main.load_catalog", lambda: patched)
+
+
+def test_ordered_is_the_default_strategy(
+    make_api: Callable[..., TestClient], upstream: Upstream
+) -> None:
+    client = make_api()
+    client.post(PATH, json=BODY)
+    client.post(PATH, json=BODY)
+    assert _models(upstream) == [PRIMARY, PRIMARY]
+
+
+def test_cheapest_tries_the_lowest_priced_deployment_first(
+    make_api: Callable[..., TestClient], upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_strategy(monkeypatch, "cheapest")
+    assert make_api().post(PATH, json=BODY).status_code == 200
+    assert _models(upstream) == [FALLBACK]
+
+
+def test_round_robin_rotates_the_first_deployment(
+    make_api: Callable[..., TestClient], upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_strategy(monkeypatch, "round-robin")
+    client = make_api()
+    for _ in range(3):
+        assert client.post(PATH, json=BODY).status_code == 200
+    assert _models(upstream) == [PRIMARY, FALLBACK, PRIMARY]
+
+
+@pytest.mark.parametrize("strategy", ["cheapest", "round-robin"])
+def test_each_deployment_is_tried_at_most_once(
+    strategy: str,
+    make_api: Callable[..., TestClient],
+    upstream: Upstream,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_strategy(monkeypatch, strategy)
+    upstream.reply = _status(503)
+    assert make_api().post(PATH, json=BODY).status_code == 503
+    assert sorted(_models(upstream)) == sorted([PRIMARY, FALLBACK])

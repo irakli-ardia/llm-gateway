@@ -41,6 +41,7 @@ class CatalogModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     alias: str = Field(min_length=1)
+    strategy: Literal["ordered", "cheapest", "round-robin"] = "ordered"
     deployments: list[Deployment] = Field(min_length=1)
 
 
@@ -61,8 +62,12 @@ class Catalog(BaseModel):
             raise ValueError("duplicate deployment id")
         return self
 
+    def model(self, alias: str) -> CatalogModel | None:
+        return next((m for m in self.models if m.alias == alias), None)
+
     def deployments(self, alias: str) -> list[Deployment] | None:
-        return next((m.deployments for m in self.models if m.alias == alias), None)
+        model = self.model(alias)
+        return model.deployments if model else None
 
 
 def load_catalog(path: Path = CATALOG_FILE) -> Catalog:
