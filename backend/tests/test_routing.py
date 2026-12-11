@@ -323,3 +323,25 @@ def test_fault_on_unknown_deployment_fails_startup(db: Path) -> None:
     app = create_app(Settings("k", "t", db, Fault("no-such-deployment", 503)))
     with pytest.raises(RuntimeError, match="GATEWAY_FAULT"), TestClient(app):
         pass
+
+
+def test_failing_attempt_record_still_finalizes_the_request(
+    make_api: Callable[..., TestClient],
+    upstream: Upstream,
+    db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upstream.reply = _primary_fails(_status(503))
+
+    def broken(*_: object) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("app.chat.router.record_attempt", broken)
+    assert make_api().post(PATH, json=BODY).status_code == 500
+    request, _ = _rows(db)
+    assert (request.outcome, request.http_status, request.error_code) == (
+        "error",
+        500,
+        "internal_error",
+    )
+    assert request.finished_at is not None

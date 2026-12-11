@@ -137,7 +137,13 @@ async def _route(
                 "Request %s: deployment %s failed: %s", call.request_id, deployment.id, gateway.code
             )
             if fallback and no < len(deployments):
-                await run_in_threadpool(record_attempt, call.engine, attempt)
+                try:
+                    await run_in_threadpool(record_attempt, call.engine, attempt)
+                except Exception:  # the ledger failed: never leave the request row unfinished
+                    await _finish(
+                        call, outcome="error", http_status=500, error_code="internal_error"
+                    )
+                    raise
                 continue
             await _finish(
                 call,

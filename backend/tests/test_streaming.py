@@ -23,9 +23,11 @@ from starlette.types import Message, Receive, Send
 from app.chat.catalog import load_catalog
 from app.chat.router import Call, stream
 from app.chat.schemas import ChatRequest as ChatRequestBody
-from app.chat.stream import RelayResponse
+from app.chat.schemas import Chunk
+from app.chat.stream import Relay, RelayResponse
 from app.config import Settings
 from app.db import make_engine
+from app.keys.models import utcnow
 from app.main import create_app
 from app.providers.kodikrouter import KodikRouter
 from app.usage.ledger import start_request
@@ -327,6 +329,54 @@ def test_disconnect_before_first_body_iteration_still_finalizes(
 
     asyncio.run(run())
     _assert_cancelled(db, sent)
+
+
+def test_raising_upstream_close_still_finalizes_once(db: Path) -> None:
+    first = Chunk(id="c1", object="chat.completion.chunk", created=1, choices=[])
+
+    async def upstream() -> AsyncIterator[Chunk]:
+        try:
+            yield first
+        finally:
+            raise RuntimeError("close failed")
+
+    async def run() -> None:
+        engine = make_engine(db)
+        start_request(engine, "r1", None, "smart-chat", True)
+        call = Call(engine, "r1", time.monotonic(), None)
+        now = utcnow()
+        attempt = DeploymentAttempt(
+            request_id="r1",
+            attempt_no=1,
+            provider="kodikrouter",
+            deployment_id="smart-chat-primary",
+            upstream_model=PRIMARY,
+            input_price_per_1m=Decimal("1"),
+            output_price_per_1m=Decimal("1"),
+            currency="USD",
+            started_at=now,
+            finished_at=now,
+            latency_ms=0,
+            injected=False,
+        )
+        gen = upstream()
+        await anext(gen)
+        relay = Relay(
+            call,
+            ChatRequestBody.model_validate(BODY),
+            "smart-chat-primary",
+            attempt,
+            0.0,
+            gen,
+            first,
+        )
+        await relay.close("cancelled")
+        await relay.close("success")  # a second close does nothing
+        engine.dispose()
+
+    asyncio.run(run())
+    request, _ = _rows(db)
+    assert (request.outcome, request.finished_at is not None) == ("cancelled", True)
 
 
 @contextmanager

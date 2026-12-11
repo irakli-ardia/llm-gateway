@@ -95,8 +95,11 @@ class Relay:
             return
         self._closed = True
         with anyio.CancelScope(shield=True):  # runs to the end even while being cancelled
-            if isinstance(self._upstream, AsyncGenerator):  # closes the upstream HTTP response
-                await self._upstream.aclose()
+            try:
+                if isinstance(self._upstream, AsyncGenerator):  # closes the upstream HTTP response
+                    await self._upstream.aclose()
+            except Exception:  # a failing close must not stop the request from being finalized
+                logger.warning("Request %s: closing the upstream failed", self._call.request_id)
             attempt = self._attempt
             attempt.outcome, attempt.error_code = outcome, error_code
             attempt.finished_at, attempt.latency_ms = utcnow(), _ms(self._began)
