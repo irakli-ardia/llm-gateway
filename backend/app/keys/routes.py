@@ -1,9 +1,9 @@
-from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
+from app.db import iso_utc
 from app.errors import GatewayError
 from app.keys.auth import require_admin
 from app.keys.manage import create_key, list_keys, revoke_key
@@ -19,23 +19,15 @@ class NewKey(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
-def _iso(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:  # SQLite drops the offset; every stored timestamp is UTC
-        value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
-
-
 def _key_json(key: GatewayKey) -> dict[str, Any]:
     """The public view of a key: never the secret or its digest."""
     return {
         "id": key.id,
         "name": key.name,
         "prefix": key.prefix,
-        "created_at": _iso(key.created_at),
-        "last_used_at": _iso(key.last_used_at),
-        "revoked_at": _iso(key.revoked_at),
+        "created_at": iso_utc(key.created_at),
+        "last_used_at": iso_utc(key.last_used_at),
+        "revoked_at": iso_utc(key.revoked_at),
     }
 
 
