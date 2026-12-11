@@ -223,6 +223,7 @@ The evidence is automated and mocked: the SDK test (`backend/tests/test_sdk.py`)
 | Live KodikRouter check | not run |
 | CI | not checked (the workflow has not been run from here) |
 | `docs-check --strict` | passes locally (see the progress tracker for the last run) |
+| Clean-clone rehearsal | run on `1994bce`, with gaps listed in the [report](docs/rehearsal-report.md) |
 
 ## AI use
 
