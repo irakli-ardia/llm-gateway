@@ -105,10 +105,17 @@ def reservations(
     body: ChatBody, max_tokens: int, deployments: list[Deployment]
 ) -> dict[str, Decimal]:
     """What each deployment could cost this call, by an unverified estimate: one token per UTF-8
-    byte of the prompt plus FRAMING_TOKENS per message, and `max_tokens` of output. Every
+    byte of the prompt (message text, tool-call names and arguments, and tool definitions) plus
+    FRAMING_TOKENS per message, and `max_tokens` of output. Every
     deployment gets one, because a fallback may bill more than one attempt. The provider has not
     promised this bound: a finer tokenizer or an ignored `max_tokens` would exceed it."""
     prompt = sum(len(m.content.encode()) + FRAMING_TOKENS for m in body.messages)
+    prompt += sum(
+        len(c.function.name.encode()) + len(c.function.arguments.encode())
+        for m in body.messages
+        for c in m.tool_calls or []
+    )
+    prompt += sum(len(t.model_dump_json(exclude_none=True).encode()) for t in body.tools or [])
     priced = {
         d.id: cost(prompt, max_tokens, d.input_price_per_1m, d.output_price_per_1m)
         for d in deployments
