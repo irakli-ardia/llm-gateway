@@ -5,6 +5,7 @@ export type Filters = {
   to: string;
   keyId: string;
   model: string;
+  status: string;
   groupBy: "day" | "model" | "key";
 };
 
@@ -191,7 +192,10 @@ export async function fetchRequests(
   before: string | null,
   signal?: AbortSignal,
 ): Promise<RequestPage> {
-  const extra = before === null ? {} : { before };
+  const extra = {
+    ...(before !== null && { before }),
+    ...(f.status && { status: f.status }),
+  };
   const { data } = await apiFetch(`/admin/requests?${query(f, extra)}`, {
     token,
     ...(signal && { signal }),

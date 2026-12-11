@@ -15,12 +15,20 @@ import "./usage.css";
 
 type Props = { token: string; onUnauthorized: () => void };
 type KeyOption = { id: number; name: string };
-type Loaded = { usage: Usage; rows: RequestRow[]; nextBefore: string | null };
+type Page = { rows: RequestRow[]; nextBefore: string | null };
 
 const GROUPINGS = [
   ["day", "Day"],
   ["model", "Model"],
   ["key", "Key"],
+] as const;
+
+const STATUSES = [
+  ["success", "Success"],
+  ["error", "Error"],
+  ["cancelled", "Cancelled"],
+  ["rejected", "Rejected"],
+  ["in_flight", "In flight"],
 ] as const;
 
 const day = (offset: number) =>
@@ -30,6 +38,7 @@ const initial = (): Filters => ({
   to: day(0),
   keyId: "",
   model: "",
+  status: "",
   groupBy: "day",
 });
 const num = (value: number | null) => (value === null ? "—" : value.toLocaleString("en-US"));
@@ -108,8 +117,10 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
   const { filters } = query;
   const [aliases, setAliases] = useState<string[]>([]);
   const [keys, setKeys] = useState<KeyOption[]>([]);
-  const [data, setData] = useState<Loaded | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [page, setPage] = useState<Page | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   // A Load more answer is dropped when the query changed while it was in flight.
@@ -127,40 +138,54 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
     [onUnauthorized],
   );
 
+  const { from, to, keyId, model, groupBy, status } = filters;
+  const { attempt } = query;
+
+  // Usage depends on every filter except status, so a status change leaves the summary in place.
   useEffect(() => {
+    void attempt; // Retry changes it, which re-runs this effect
     const abort = new AbortController();
-    setData(null);
-    setError(null);
-    setMoreError(null);
-    setLoadingMore(false);
-    Promise.all([
-      fetchUsage(token, query.filters, abort.signal),
-      fetchRequests(token, query.filters, null, abort.signal),
-    ]).then(
-      ([usage, page]) => {
-        setAliases(usage.aliases);
-        setData({ usage, rows: page.rows, nextBefore: page.nextBefore });
+    setUsage(null);
+    setUsageError(null);
+    fetchUsage(token, { from, to, keyId, model, groupBy, status: "" }, abort.signal).then(
+      (u) => {
+        setAliases(u.aliases);
+        setUsage(u);
       },
-      (e: unknown) => abort.signal.aborted || fail(e, setError),
+      (e: unknown) => abort.signal.aborted || fail(e, setUsageError),
     );
     return () => abort.abort();
-  }, [token, query, fail]);
+  }, [token, attempt, from, to, keyId, model, groupBy, fail]);
+
+  useEffect(() => {
+    void attempt;
+    const abort = new AbortController();
+    setPage(null);
+    setListError(null);
+    setMoreError(null);
+    setLoadingMore(false);
+    fetchRequests(token, { from, to, keyId, model, groupBy, status }, null, abort.signal).then(
+      setPage,
+      (e: unknown) => abort.signal.aborted || fail(e, setListError),
+    );
+    return () => abort.abort();
+  }, [token, attempt, from, to, keyId, model, groupBy, status, fail]);
 
   useEffect(() => {
     fetchKeys(token).then(setKeys, () => setKeys([]));
   }, [token]);
 
   async function more() {
-    if (data?.nextBefore == null || loadingMore) {
+    if (page?.nextBefore == null || loadingMore) {
       return;
     }
     const started = query;
     setMoreError(null);
     setLoadingMore(true);
     try {
-      const page = await fetchRequests(token, filters, data.nextBefore);
+      const next = await fetchRequests(token, filters, page.nextBefore);
       if (latest.current === started) {
-        setData((d) => d && { ...d, rows: [...d.rows, ...page.rows], nextBefore: page.nextBefore });
+        setPage((p) => p && { rows: [...p.rows, ...next.rows], nextBefore: next.nextBefore });
       }
     } catch (e) {
       if (latest.current === started) {
@@ -175,24 +200,63 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
 
   const set = (patch: Partial<Filters>) =>
     setQuery((q) => ({ ...q, filters: { ...q.filters, ...patch } }));
-  const filtered = filters.keyId !== "" || filters.model !== "";
+  const filtered = filters.keyId !== "" || filters.model !== "" || filters.status !== "";
 
-  function body() {
-    if (error) {
+  const retry = () => setQuery((q) => ({ ...q, attempt: q.attempt + 1 }));
+
+  function requestsList() {
+    if (listError) {
       return (
         <div role="alert">
-          <p>Could not load usage: {error}</p>
-          <button type="button" onClick={() => setQuery((q) => ({ ...q, attempt: q.attempt + 1 }))}>
+          <p>Could not load requests: {listError}</p>
+          <button type="button" onClick={retry}>
             Retry
           </button>
         </div>
       );
     }
-    if (data === null) {
+    if (page === null) {
+      return <p role="status">Loading requests…</p>;
+    }
+    if (page.rows.length === 0) {
+      return <p>{status ? "No requests with this status." : "No requests in this range."}</p>;
+    }
+    return <RequestsTable rows={page.rows} />;
+  }
+
+  function requestsSection() {
+    return (
+      <>
+        <h3>Recent requests</h3>
+        <div className="scroll">{requestsList()}</div>
+        {moreError && <p role="alert">Could not load more: {moreError}</p>}
+        {page?.nextBefore != null && (
+          <button type="button" disabled={loadingMore} onClick={() => void more()}>
+            Load more
+          </button>
+        )}
+      </>
+    );
+  }
+
+  function body() {
+    if (usageError) {
+      return (
+        <>
+          <div role="alert">
+            <p>Could not load usage: {usageError}</p>
+            <button type="button" onClick={retry}>
+              Retry
+            </button>
+          </div>
+          {requestsSection()}
+        </>
+      );
+    }
+    if (usage === null) {
       return <p role="status">Loading usage…</p>;
     }
-    const { usage, rows, nextBefore } = data;
-    if (usage.totals.requests === 0 && rows.length === 0) {
+    if (usage.totals.requests === 0 && page?.rows.length === 0) {
       return <p>{filtered ? "No requests match these filters." : "No requests yet."}</p>;
     }
     return (
@@ -229,16 +293,7 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
             </tbody>
           </table>
         )}
-        <h3>Recent requests</h3>
-        <div className="scroll">
-          <RequestsTable rows={rows} />
-        </div>
-        {moreError && <p role="alert">Could not load more: {moreError}</p>}
-        {nextBefore !== null && (
-          <button type="button" disabled={loadingMore} onClick={() => void more()}>
-            Load more
-          </button>
-        )}
+        {requestsSection()}
       </>
     );
   }
@@ -283,6 +338,17 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
             {aliases.map((a) => (
               <option key={a} value={a}>
                 {a}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Status
+          <select value={filters.status} onChange={(e) => set({ status: e.target.value })}>
+            <option value="">All statuses</option>
+            {STATUSES.map(([value, text]) => (
+              <option key={value} value={value}>
+                {text}
               </option>
             ))}
           </select>

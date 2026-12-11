@@ -157,6 +157,136 @@ describe("usage screen", () => {
     expect(requestRows()).toHaveLength(2);
   });
 
+  it("filters the requests table by status without changing the totals", async () => {
+    let empty = false;
+    serve({
+      "/admin/usage": () => Response.json(USAGE),
+      "/admin/requests": () =>
+        Response.json({ data: empty ? [] : [row("r1"), row("r2")], next_before: "c1" }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    await screen.findByText("0.0000003 USD");
+    const select = screen.getByLabelText("Status");
+    const options = within(select)
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(options).toEqual([
+      "All statuses",
+      "Success",
+      "Error",
+      "Cancelled",
+      "Rejected",
+      "In flight",
+    ]);
+
+    const usageCalls = () => urls().filter((u) => u.includes("/admin/usage")).length;
+    const before = usageCalls();
+    empty = true;
+    fireEvent.change(select, { target: { value: "rejected" } });
+    expect(await screen.findByText("No requests with this status.")).toBeTruthy();
+    expect(usageCalls()).toBe(before);
+    expect(screen.queryByText("Loading usage…")).toBeNull();
+    expect(screen.getByRole("img", { name: "Requests per day" })).toBeTruthy();
+    expect(screen.getByText("0.0000003 USD")).toBeTruthy();
+    expect(screen.getByText("50.0%")).toBeTruthy();
+    const withStatus = urls().filter((u) => u.includes("status=rejected"));
+    expect(withStatus).toHaveLength(1);
+    expect(withStatus[0]).toContain("/admin/requests");
+    expect(withStatus[0]).not.toContain("before=");
+  });
+
+  it("words an empty table by whether a status is selected", async () => {
+    serve({
+      "/admin/usage": () => Response.json(USAGE),
+      "/admin/requests": () => Response.json({ data: [], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    expect(await screen.findByText("No requests in this range.")).toBeTruthy();
+    expect(screen.queryByText("No requests with this status.")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "error" } });
+    expect(await screen.findByText("No requests with this status.")).toBeTruthy();
+  });
+
+  it("restarts at page 1 when the status changes", async () => {
+    serve({
+      "/admin/usage": () => Response.json(USAGE),
+      "/admin/requests": () => Response.json({ data: [row("r1")], next_before: "c1" }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(requestRows()).toHaveLength(3));
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "error" } });
+    await waitFor(() => expect(requestRows()).toHaveLength(2));
+    const last =
+      urls()
+        .filter((u) => u.includes("/admin/requests"))
+        .at(-1) ?? "";
+    expect(last).toContain("status=error");
+    expect(last).not.toContain("before=");
+  });
+
+  it("recovers the requests list after a status change without refetching usage", async () => {
+    let fail = true;
+    serve({
+      "/admin/usage": () => Response.json(USAGE),
+      "/admin/requests": () =>
+        fail
+          ? Response.json({ error: { message: "list down", code: "x" } }, { status: 500 })
+          : Response.json({ data: [row("r1")], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("list down");
+    expect(screen.getByText("0.0000003 USD")).toBeTruthy();
+    const usageCalls = () => urls().filter((u) => u.includes("/admin/usage")).length;
+    const before = usageCalls();
+
+    fail = false;
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "error" } });
+    await waitFor(() => expect(requestRows()).toHaveLength(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(usageCalls()).toBe(before);
+  });
+
+  it("keeps a usage error when a status change loads the requests", async () => {
+    serve({
+      "/admin/usage": () =>
+        Response.json({ error: { message: "usage down", code: "x" } }, { status: 500 }),
+      "/admin/requests": () => Response.json({ data: [row("r1")], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("usage down");
+    await waitFor(() => expect(requestRows()).toHaveLength(2));
+
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "error" } });
+    await waitFor(() => expect(requestRows()).toHaveLength(2));
+    expect(screen.getByRole("alert").textContent).toContain("usage down");
+    expect(screen.queryByText("Loading usage…")).toBeNull();
+  });
+
+  it("retries every failed source", async () => {
+    let fail = true;
+    const down = () => Response.json({ error: { message: "down", code: "x" } }, { status: 500 });
+    serve({
+      "/admin/usage": () => (fail ? down() : Response.json(USAGE)),
+      "/admin/requests": () =>
+        fail ? down() : Response.json({ data: [row("r1")], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+
+    fail = false;
+    fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0] as HTMLElement);
+    expect(await screen.findByText("0.0000003 USD")).toBeTruthy();
+    await waitFor(() => expect(requestRows()).toHaveLength(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("shows an error with Retry and recovers", async () => {
     let fail = true;
     serve({

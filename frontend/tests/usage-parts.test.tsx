@@ -3,7 +3,13 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DailyChart } from "../src/usage/daily-chart";
 import { RequestsTable } from "../src/usage/requests-table";
-import { type Filters, fetchRequests, parseRequests, parseUsage } from "../src/usage/usage-api";
+import {
+  type Filters,
+  fetchRequests,
+  fetchUsage,
+  parseRequests,
+  parseUsage,
+} from "../src/usage/usage-api";
 
 afterEach(() => {
   cleanup();
@@ -40,6 +46,7 @@ const FILTERS: Filters = {
   to: "2026-12-11",
   keyId: "",
   model: "",
+  status: "",
   groupBy: "day",
 };
 
@@ -73,6 +80,18 @@ describe("usage api", () => {
     const url = String(fetchMock.mock.calls[0]?.[0]);
     expect(url).toContain("model=a%26b");
     expect(url).toContain("before=2026-12-10T00%3A00%3A00Z%7C5");
+    expect(url).not.toContain("status=");
+  });
+
+  it("sends status to the requests list only", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(() => Promise.resolve(Response.json({ data: [], next_before: null })));
+    vi.stubGlobal("fetch", fetchMock);
+    await fetchRequests("adm", { ...FILTERS, status: "in_flight" }, null);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("status=in_flight");
+    await fetchUsage("adm", { ...FILTERS, status: "in_flight" }).catch(() => undefined);
+    expect(String(fetchMock.mock.calls[1]?.[0])).not.toContain("status=");
   });
 });
 
