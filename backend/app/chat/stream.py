@@ -2,14 +2,14 @@
 
 import json
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncIterator
 from typing import Any
 
 import anyio
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from app.chat.router import Call, _classify, _finish, _ms
+from app.chat.router import Call, _classify, _finish, _ms, close_upstream
 from app.chat.schemas import ChatRequest, Chunk, Usage
 from app.keys.models import utcnow
 from app.providers.base import UpstreamError
@@ -84,6 +84,20 @@ class Relay:
                 }
             )
             return
+        except Exception as error:  # the type only: a message may carry request content
+            logger.error("Request %s: unexpected %s", self._call.request_id, type(error).__name__)
+            await self.close("error", "internal_error")
+            yield _frame(
+                {
+                    "error": {
+                        "message": "Internal gateway error.",
+                        "type": "server_error",
+                        "param": None,
+                        "code": "internal_error",
+                    }
+                }
+            )
+            return
         await self.close("success")
         yield b"data: [DONE]\n\n"
 
@@ -95,11 +109,7 @@ class Relay:
             return
         self._closed = True
         with anyio.CancelScope(shield=True):  # runs to the end even while being cancelled
-            try:
-                if isinstance(self._upstream, AsyncGenerator):  # closes the upstream HTTP response
-                    await self._upstream.aclose()
-            except Exception:  # a failing close must not stop the request from being finalized
-                logger.warning("Request %s: closing the upstream failed", self._call.request_id)
+            await close_upstream(self._upstream, self._call.request_id)
             attempt = self._attempt
             attempt.outcome, attempt.error_code = outcome, error_code
             attempt.finished_at, attempt.latency_ms = utcnow(), _ms(self._began)

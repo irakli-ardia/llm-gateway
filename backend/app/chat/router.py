@@ -1,12 +1,14 @@
 """Tries an alias's deployments in strategy order, maps failures, and records every attempt."""
 
+import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, TypeVar
 
+import anyio
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
 
@@ -108,6 +110,32 @@ async def _finish(
     )
 
 
+async def close_upstream(upstream: AsyncIterator[Chunk], request_id: str) -> None:
+    """Closes the upstream HTTP response; a failing close is logged, never raised."""
+    with anyio.CancelScope(shield=True):  # runs to the end even while being cancelled
+        try:
+            if isinstance(upstream, AsyncGenerator):
+                await upstream.aclose()
+        except Exception:  # it must not stop the request from being finalized
+            logger.warning("Request %s: closing the upstream failed", request_id)
+
+
+async def _abort(
+    call: Call, attempt: DeploymentAttempt, outcome: str, error_code: str | None
+) -> None:
+    """Finalizes the row after an exception the router does not map; runs even when cancelled."""
+    attempt.outcome, attempt.error_code = outcome, error_code
+    with anyio.CancelScope(shield=True):
+        await _finish(
+            call,
+            outcome=outcome,
+            http_status=500 if outcome == "error" else 499,
+            deployment_id=attempt.deployment_id,
+            error_code=error_code,
+            final_attempt=attempt,
+        )
+
+
 async def _record(call: Call, attempt: DeploymentAttempt) -> None:
     try:
         await run_in_threadpool(record_attempt, call.engine, attempt)
@@ -179,6 +207,15 @@ async def _route(
                 final_attempt=attempt,
             )
             raise gateway from None
+        except asyncio.CancelledError:
+            attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
+            await _abort(call, attempt, "cancelled", None)
+            raise
+        except Exception as error:  # the type only: a message may carry request content
+            logger.error("Request %s: unexpected %s", call.request_id, type(error).__name__)
+            attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
+            await _abort(call, attempt, "error", "internal_error")
+            raise
         breaker.success(deployment.id)
         attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
         attempt.upstream_status = 200
@@ -221,6 +258,9 @@ async def stream(
             return upstream, await anext(upstream)
         except StopAsyncIteration:  # [DONE] before any chunk: nothing to relay
             raise UpstreamError("bad_response") from None
+        except BaseException:  # nothing else holds the primed upstream
+            await close_upstream(upstream, call.request_id)
+            raise
 
     deployment, attempt, began, (upstream, first) = await _route(request, catalog, call, prime)
     return Relay(call, request, deployment.id, attempt, began, upstream, first)
