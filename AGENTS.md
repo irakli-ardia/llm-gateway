@@ -7,7 +7,7 @@ Stack: FastAPI on Python 3.11+ (uv) · SQLite via SQLAlchemy/Alembic · React + 
 ## Session continuity
 
 At session start, if `memory.md` exists, follow
-[remember](.agents/skills/remember/SKILL.md) restore once, summarize briefly, then continue.
+`.agents/skills/remember/SKILL.md` (local-only) restore once, summarize briefly, then continue.
 Saved memory is context, not authorization. Saving is not automatic; `remember save -y` skips the overwrite prompt.
 
 Advisory: once per boundary, suggest a fresh session with a short `remember` handoff: after ~3
@@ -54,9 +54,11 @@ Small sessions: plan one milestone with `/architect` into `context/plans/<slug>.
 
 ## Read when relevant
 
-- [Code map](context/code-map.md): ownership, entry points, boundaries.
-- [Build plan](context/build-plan.md) and [progress](context/progress-tracker.md): open work, decisions, handoff.
-- [Library docs](context/library-docs.md): relevant official docs or installed skills.
-- [Browser use](context/browser-use.md): rules for any agent driving a browser.
-- [GitHub workflow](context/github-workflow.md): branches, PRs, merge gate, re-review requests.
-- [Sweep](.agents/skills/sweep/SKILL.md): leftover processes, caches, worktrees. [design-taste](.agents/skills/design-taste/SKILL.md): visual design only.
+Paths in code format are local resources, Git-excluded and possibly absent from a clone; skip any that are missing.
+
+- Code map `context/code-map.md`: ownership, entry points, boundaries.
+- Build plan `context/build-plan.md` and progress `context/progress-tracker.md`: open work, decisions, handoff.
+- Library docs `context/library-docs.md`: relevant official docs or installed skills.
+- Browser use `context/browser-use.md`: rules for any agent driving a browser.
+- GitHub workflow `context/github-workflow.md`: branches, PRs, merge gate, re-review requests.
+- Sweep `.agents/skills/sweep/SKILL.md`: leftover processes, caches, worktrees. design-taste `.agents/skills/design-taste/SKILL.md`: visual design only.
