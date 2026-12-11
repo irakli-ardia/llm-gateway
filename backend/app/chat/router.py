@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, TypeVar
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
 
+from app.chat.breaker import breaker_for
 from app.chat.catalog import Catalog, Deployment
 from app.chat.schemas import ChatRequest, Chunk, Completion
 from app.config import Fault
@@ -106,6 +107,14 @@ async def _finish(
     )
 
 
+async def _record(call: Call, attempt: DeploymentAttempt) -> None:
+    try:
+        await run_in_threadpool(record_attempt, call.engine, attempt)
+    except Exception:  # the ledger failed: never leave the request row unfinished
+        await _finish(call, outcome="error", http_status=500, error_code="internal_error")
+        raise
+
+
 async def _route(
     request: ChatRequest, catalog: Catalog, call: Call, send: Callable[[Deployment], Awaitable[T]]
 ) -> tuple[Deployment, DeploymentAttempt, float, T]:
@@ -117,8 +126,26 @@ async def _route(
     if deployments is None:
         await _finish(call, outcome="rejected", http_status=404, error_code="model_not_found")
         raise GatewayError(404, "model_not_found", "The requested model does not exist.")
+    breaker = breaker_for(call.engine)
     for no, deployment in enumerate(deployments, start=1):
         started_at, began = utcnow(), time.monotonic()
+        if not breaker.allow(deployment.id):  # open: nothing is sent; record why it was skipped
+            skipped = _attempt(call, no, deployment, catalog.currency, started_at, began)
+            skipped.outcome, skipped.error_code = "skipped", "circuit_open"
+            skipped.input_tokens = skipped.output_tokens = 0
+            if no < len(deployments):
+                await _record(call, skipped)
+                continue
+            message = "Every deployment is temporarily unavailable."
+            await _finish(
+                call,
+                outcome="error",
+                http_status=503,
+                deployment_id=deployment.id,
+                error_code="circuit_open",
+                final_attempt=skipped,
+            )
+            raise GatewayError(503, "circuit_open", message, "api_error")
         fault = call.fault if call.fault and call.fault.deployment_id == deployment.id else None
         try:
             if fault is not None:  # raised just before the provider call; nothing is sent
@@ -128,6 +155,8 @@ async def _route(
             result = await send(deployment)
         except UpstreamError as error:
             gateway, fallback = _classify(error)
+            if fallback:  # only failures the router may retry count against a deployment
+                breaker.failure(deployment.id)
             attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
             attempt.outcome, attempt.error_code = "error", gateway.code
             attempt.upstream_status, attempt.injected = error.status, fault is not None
@@ -137,13 +166,7 @@ async def _route(
                 "Request %s: deployment %s failed: %s", call.request_id, deployment.id, gateway.code
             )
             if fallback and no < len(deployments):
-                try:
-                    await run_in_threadpool(record_attempt, call.engine, attempt)
-                except Exception:  # the ledger failed: never leave the request row unfinished
-                    await _finish(
-                        call, outcome="error", http_status=500, error_code="internal_error"
-                    )
-                    raise
+                await _record(call, attempt)
                 continue
             await _finish(
                 call,
@@ -154,6 +177,7 @@ async def _route(
                 final_attempt=attempt,
             )
             raise gateway from None
+        breaker.success(deployment.id)
         attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
         attempt.upstream_status = 200
         return deployment, attempt, began, result
