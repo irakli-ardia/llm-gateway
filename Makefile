@@ -1,4 +1,4 @@
-.PHONY: install dev start lint typecheck test check
+.PHONY: install dev start docker-start lint typecheck test check
 
 BIOME = frontend/node_modules/.bin/biome
 
@@ -15,6 +15,13 @@ start:
 	cd frontend && npm run build
 	cd backend && uv run python -m app.seed
 	cd backend && uv run uvicorn --factory app.main:create_app
+
+# Secrets print once from the throwaway seed container, then the server starts.
+docker-start:
+	mkdir -p backend/data
+	touch .env && chmod 600 .env
+	export HOST_UID=$$(id -u) HOST_GID=$$(id -g); \
+	docker compose run --rm gateway python -m app.seed && docker compose up
 
 lint:
 	cd backend && uv run ruff check . && uv run ruff format --check .

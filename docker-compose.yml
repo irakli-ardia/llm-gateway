@@ -1,0 +1,10 @@
+# Run through `make docker-start`: it sets HOST_UID/HOST_GID so files stay host-owned.
+services:
+  gateway:
+    build: .
+    user: "${HOST_UID}:${HOST_GID}"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./.env:/app/.env
+      - ./backend/data:/data
