@@ -1,10 +1,12 @@
 import re
 import stat
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import load_serve_settings
@@ -13,6 +15,7 @@ from app.keys.auth import key_digest
 from app.keys.models import GatewayKey
 from app.main import create_app
 from app.seed import migrate, seed
+from app.usage.models import ChatRequest
 
 DEMO_KEY_LINE = r"demo gateway key \(shown once\): (gw_\S+)"
 ENV_NAMES = ("GATEWAY_ADMIN_TOKEN", "GATEWAY_DB_PATH", "KODIKROUTER_API_KEY")
@@ -47,6 +50,18 @@ def test_migrate_creates_gateway_keys_on_empty_db(tmp_path: Path) -> None:
         assert {"gateway_keys", "alembic_version"} <= set(inspector.get_table_names())
         unique = inspector.get_unique_constraints("gateway_keys")
         assert [c["column_names"] for c in unique] == [["key_hash"]]
+    finally:
+        engine.dispose()
+
+
+def test_dangling_key_id_is_rejected(tmp_path: Path) -> None:
+    db = tmp_path / "gw.db"
+    migrate(db)
+    engine = make_engine(db)
+    try:
+        with Session(engine) as session, pytest.raises(IntegrityError):
+            session.add(ChatRequest(id="r1", key_id=999, started_at=datetime.now(UTC)))
+            session.commit()
     finally:
         engine.dispose()
 
