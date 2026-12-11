@@ -221,9 +221,10 @@ The evidence is automated and mocked: the SDK test (`backend/tests/test_sdk.py`)
 | --- | --- |
 | Whole-repository audit | run, verdict Partial (not Complete): 0 Critical, High or Medium findings and 10 Low (1 confirmed, 9 suspected), none fixed; 44 of 44 units inspected; 35 of 136 items independently reviewed, 101 unreviewed (tests and trivial files excluded by approval, lockfiles as boundary); independence attested, not cryptographically proven |
 | Live KodikRouter check | waived by the owner (no spending limit approved); not run, so the result is not fully verified |
-| CI | not checked (the workflow has not been run from here) |
+| CI | passed on commit `d36578e` (read with `gh`); not yet run for later commits, including the Submission status edits after it |
 | `docs-check --strict` | passes locally (see the progress tracker for the last run) |
 | Clean-clone rehearsal | run on `1994bce`, with gaps listed in the [report](docs/rehearsal-report.md) |
+| M5 plan ledgers | the original M5 ledger stays at rev 19 with step 4 pending, so it is incomplete; the continuation ledger has steps 1 and 2 `done` and step 3 (the live demo) `accepted`, and its result is Not fully verified because the audit verdict is Partial and the live demo was waived |
 
 ## AI use
 
