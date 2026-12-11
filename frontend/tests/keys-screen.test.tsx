@@ -1,0 +1,74 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { KeysScreen } from "../src/keys/keys-screen";
+
+const fetchMock = vi.fn<typeof fetch>();
+const SECRET = "gw_secret_value_123";
+const KEY = {
+  id: 7,
+  name: "ci",
+  prefix: "gw_secret_",
+  created_at: "2026-12-11T09:30:00.123456Z",
+  last_used_at: null,
+  revoked_at: null,
+};
+
+afterEach(() => {
+  cleanup();
+  fetchMock.mockReset();
+  vi.unstubAllGlobals();
+});
+
+function serve(...bodies: unknown[]) {
+  for (const body of bodies) {
+    fetchMock.mockResolvedValueOnce(Response.json(body));
+  }
+  vi.stubGlobal("fetch", fetchMock);
+  render(<KeysScreen token="adm" onUnauthorized={vi.fn()} />);
+}
+
+describe("keys screen", () => {
+  it("shows a new secret once, copies it and dismisses it", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    serve({ data: [] }, { ...KEY, secret: SECRET }, { data: [KEY] });
+
+    expect(await screen.findByText("No keys yet.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Key name"), { target: { value: "  ci " } });
+    fireEvent.click(screen.getByRole("button", { name: "Create key" }));
+
+    expect(await screen.findAllByText(SECRET)).toHaveLength(1);
+    expect(await screen.findByText("Never used")).toBeTruthy();
+    expect(screen.getByText("2026-12-11 09:30:00 UTC")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith("/admin/keys", {
+      method: "POST",
+      headers: { Authorization: "Bearer adm", "Content-Type": "application/json" },
+      body: '{"name":"ci"}',
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(await screen.findByText("Copied.")).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith(SECRET);
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(SECRET)).toBeNull();
+  });
+
+  it("revokes only after confirmation and refreshes the row", async () => {
+    serve({ data: [KEY] }, { ...KEY, revoked_at: "2026-12-11T10:00:00Z" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke ci" }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Active")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm revoke" }));
+
+    expect(await screen.findByText("Revoked 2026-12-11 10:00:00 UTC")).toBeTruthy();
+    expect(fetchMock).toHaveBeenLastCalledWith("/admin/keys/7", {
+      method: "DELETE",
+      headers: { Authorization: "Bearer adm" },
+    });
+    expect(screen.queryByRole("button", { name: "Revoke ci" })).toBeNull();
+  });
+});
