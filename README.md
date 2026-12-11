@@ -114,6 +114,8 @@ Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never 
 
 **Unverified catalog.** `backend/catalog.json` has `"verified": false`: its upstream model IDs, prices and currency are placeholders until checked against KodikRouter with a real key, and the server logs a warning at startup.
 
+**Limitation: no live check.** No live KodikRouter check has been performed; all automated tests mock provider traffic at the HTTP transport. The catalog's live model IDs, prices and currency, and live usage reporting, fallback, streaming and client-disconnect behaviour, remain unverified.
+
 ## AI use
 
 Claude Code (Anthropic) generated the initial project scaffolding: this README skeleton, CI and Git hook configuration, check scripts and agent instructions. The repository owner reviewed the output and performs every commit. Claude Code also wrote the M1 and M2 application code and tests from owner-approved plans, one step per session; each step passed `make check` and a scoped review before the owner committed it. Tests mock all provider traffic; the live KodikRouter check is still pending.
