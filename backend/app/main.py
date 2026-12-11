@@ -3,14 +3,16 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request, Response
+from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from app.chat.catalog import load_catalog
 from app.chat.routes import router as chat_router
-from app.config import Settings, load_serve_settings
+from app.config import ROOT, Settings, load_serve_settings
 from app.db import make_engine
 from app.errors import error_response, install_error_handlers
 from app.keys.routes import router as keys_router
@@ -25,6 +27,7 @@ CHAT_PATH = "/v1/chat/completions"
 def create_app(
     settings: Settings | None = None,
     upstream_transport: httpx.AsyncBaseTransport | None = None,
+    static_dir: Path = ROOT / "frontend" / "dist",
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -37,6 +40,10 @@ def create_app(
                 raise RuntimeError("GATEWAY_FAULT names a deployment that is not in the catalog")
             failure = "timeout" if fault.status is None else f"HTTP {fault.status}"
             logger.warning("GATEWAY_FAULT active: %s fails with %s", fault.deployment_id, failure)
+        # Mounted at startup, after every route, so API paths win and unknown /v1 and
+        # /admin paths keep the JSON envelope.
+        if (static_dir / "index.html").is_file():
+            app.mount("/", StaticFiles(directory=static_dir, html=True))
         app.state.engine = make_engine(active.db_path)
         try:
             # httpx retries nothing by default; the router owns every retry.

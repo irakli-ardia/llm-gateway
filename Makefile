@@ -12,6 +12,7 @@ dev:
 	trap 'kill $$pid' EXIT; cd frontend && npm run dev
 
 start:
+	cd frontend && npm run build
 	cd backend && uv run python -m app.seed
 	cd backend && uv run uvicorn --factory app.main:create_app
 
