@@ -60,6 +60,7 @@ describe("keys screen", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Revoke ci" }));
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Confirm revoke" }));
     expect(screen.getByText("Active")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm revoke" }));
@@ -70,5 +71,15 @@ describe("keys screen", () => {
       headers: { Authorization: "Bearer adm" },
     });
     expect(screen.queryByRole("button", { name: "Revoke ci" })).toBeNull();
+    expect(document.activeElement?.id).toBe("key-row-7");
+  });
+
+  it("returns focus to the Revoke button after Cancel", async () => {
+    serve({ data: [KEY] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke ci" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Revoke ci" }));
   });
 });

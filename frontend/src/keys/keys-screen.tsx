@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch, describe, isRecord } from "../api";
 
 type Key = {
@@ -48,6 +48,8 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
   const [copyStatus, setCopyStatus] = useState("");
   const [confirming, setConfirming] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const returnTo = useRef<number | null>(null);
 
   const fail = useCallback(
     (error: unknown, show: (message: string) => void) => {
@@ -76,6 +78,23 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (confirming !== null) {
+      confirmRef.current?.focus();
+    } else if (returnTo.current !== null) {
+      const id = returnTo.current;
+      returnTo.current = null;
+      (
+        document.getElementById(`revoke-${id}`) ?? document.getElementById(`key-row-${id}`)
+      )?.focus();
+    }
+  }, [confirming]);
+
+  function stopConfirming(id: number) {
+    returnTo.current = id;
+    setConfirming(null);
+  }
 
   async function create(event: FormEvent) {
     event.preventDefault();
@@ -109,7 +128,7 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
       const { data } = await apiFetch(`/admin/keys/${id}`, { token, method: "DELETE" });
       const key = parseKey(data);
       setKeys((current) => current?.map((k) => (k.id === key.id ? key : k)) ?? null);
-      setConfirming(null);
+      stopConfirming(id);
     } catch (error) {
       fail(error, setActionError);
     } finally {
@@ -134,17 +153,27 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
       return (
         <>
           Revoke {key.name}?{" "}
-          <button type="button" disabled={busy} onClick={() => void revoke(key.id)}>
+          <button
+            type="button"
+            ref={confirmRef}
+            disabled={busy}
+            onClick={() => void revoke(key.id)}
+          >
             Confirm revoke
           </button>{" "}
-          <button type="button" onClick={() => setConfirming(null)}>
+          <button type="button" onClick={() => stopConfirming(key.id)}>
             Cancel
           </button>
         </>
       );
     }
     return (
-      <button type="button" aria-label={`Revoke ${key.name}`} onClick={() => setConfirming(key.id)}>
+      <button
+        type="button"
+        id={`revoke-${key.id}`}
+        aria-label={`Revoke ${key.name}`}
+        onClick={() => setConfirming(key.id)}
+      >
         Revoke
       </button>
     );
@@ -182,7 +211,7 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
           </thead>
           <tbody>
             {keys.map((key) => (
-              <tr key={key.id}>
+              <tr key={key.id} id={`key-row-${key.id}`} tabIndex={-1}>
                 <td>{key.name}</td>
                 <td>
                   <code>{key.prefix}</code>
