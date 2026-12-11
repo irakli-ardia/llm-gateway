@@ -52,6 +52,10 @@ def _status(code: int) -> Reply:
     return lambda _: httpx.Response(code, json={"error": "upstream detail"})
 
 
+def _corrupt_gzip(_: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=b"not gzip")
+
+
 def _primary_fails(failure: Reply) -> Reply:
     def reply(request: httpx.Request) -> httpx.Response:
         if json.loads(request.content)["model"] == PRIMARY:
@@ -162,6 +166,7 @@ def test_eligible_failure_falls_back(
         (_status(404), 404, "upstream_error", 404),
         (_status(500), 500, "upstream_error", 500),
         (lambda _: httpx.Response(200, text="not json"), 502, "upstream_bad_response", None),
+        (_corrupt_gzip, 502, "upstream_bad_response", None),
     ],
 )
 def test_ineligible_failure_does_not_fall_back(

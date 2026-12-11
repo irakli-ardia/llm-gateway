@@ -48,6 +48,8 @@ class KodikRouter:
             raise UpstreamError("timeout") from None
         except httpx.TransportError:
             raise UpstreamError("connection") from None
+        except httpx.DecodingError:  # a corrupt Content-Encoding body; not a TransportError
+            raise UpstreamError("bad_response") from None
         _check_status(response)
         try:
             return Completion.model_validate_json(response.content)
@@ -78,4 +80,6 @@ class KodikRouter:
             raise UpstreamError("timeout") from None
         except httpx.TransportError:
             raise UpstreamError("connection") from None
+        except httpx.DecodingError:  # a corrupt Content-Encoding body; not a TransportError
+            raise UpstreamError("bad_response") from None
         raise UpstreamError("connection")  # EOF without [DONE]

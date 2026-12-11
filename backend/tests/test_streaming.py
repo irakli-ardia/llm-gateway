@@ -1,13 +1,19 @@
 import asyncio
 import json
+import socket
+import threading
 import time
+import zlib
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+import uvicorn
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -57,6 +63,8 @@ class Body(httpx.AsyncByteStream):
     async def __aiter__(self) -> AsyncIterator[bytes]:
         for piece in self.pieces:
             yield piece
+        if self.upstream.hang:  # stay open until the relay closes the response
+            await asyncio.Event().wait()
 
     async def aclose(self) -> None:
         self.upstream.closed += 1
@@ -68,6 +76,8 @@ class Upstream:
     def __init__(self) -> None:
         self.models: list[str] = []
         self.closed = 0
+        self.hang = False
+        self.headers: dict[str, str] = {}
         self.replies: dict[str, list[bytes] | int] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -76,7 +86,7 @@ class Upstream:
         reply = self.replies.get(model, OK)
         if isinstance(reply, int):
             return httpx.Response(reply, json={"error": "upstream detail"})
-        return httpx.Response(200, stream=Body(reply, self))
+        return httpx.Response(200, headers=self.headers, stream=Body(reply, self))
 
 
 @pytest.fixture
@@ -212,6 +222,25 @@ def test_mid_stream_failure_keeps_partial_text_and_sends_one_error_frame(
     assert request.usage_complete is False
 
 
+def test_decoding_failure_after_first_chunk_is_an_error_frame(
+    api: TestClient, upstream: Upstream, db: Path
+) -> None:
+    gzip = zlib.compressobj(wbits=31)
+    first = gzip.compress(_chunk("Hel")) + gzip.flush(zlib.Z_SYNC_FLUSH)
+    upstream.headers = {"Content-Encoding": "gzip"}
+    upstream.replies[PRIMARY] = [first, b"corrupt gzip data"]
+    response = api.post(PATH, json=BODY)
+
+    assert response.status_code == 200
+    first_event, frame = _events(response.text)  # no [DONE], no fallback
+    assert first_event["choices"][0]["delta"]["content"] == "Hel"
+    assert frame["error"]["code"] == "upstream_bad_response"
+    assert upstream.models == [PRIMARY]
+    request, (attempt,) = _rows(db)
+    assert (request.outcome, request.error_code) == ("error", "upstream_bad_response")
+    assert (attempt.outcome, attempt.error_code) == ("error", "upstream_bad_response")
+
+
 def _scope(key: str) -> dict[str, Any]:
     headers = [(b"content-type", b"application/json"), (b"authorization", f"Bearer {key}".encode())]
     return {
@@ -298,3 +327,49 @@ def test_disconnect_before_first_body_iteration_still_finalizes(
 
     asyncio.run(run())
     _assert_cancelled(db, sent)
+
+
+@contextmanager
+def _serve(app: FastAPI) -> Iterator[str]:
+    """Run `app` on a loopback uvicorn server, so disconnects take uvicorn's real path."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        assert time.monotonic() < deadline, "server did not start"
+        time.sleep(0.01)
+    try:
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(10)
+        sock.close()
+
+
+def test_client_disconnect_under_uvicorn_closes_upstream_and_finalizes_cancelled(
+    db: Path, upstream: Upstream, add_key: Callable[..., str]
+) -> None:
+    upstream.replies[PRIMARY] = [_chunk("Hel")]
+    upstream.hang = True
+    app = create_app(
+        Settings("upstream-test-key", "admin-test-token", db), httpx.MockTransport(upstream)
+    )
+    headers = {"Authorization": f"Bearer {add_key()}"}
+    with _serve(app) as url, httpx.Client(base_url=url, headers=headers) as client:
+        with client.stream("POST", PATH, json=BODY) as response:
+            assert next(response.iter_lines()).startswith("data: ")
+        # leaving the block closes the connection while the upstream is still open
+        deadline = time.monotonic() + 10
+        while _rows(db)[0].finished_at is None:
+            assert time.monotonic() < deadline, "request was not finalized"
+            time.sleep(0.01)
+        assert upstream.closed == 1
+    request, (attempt,) = _rows(db)
+    assert (request.outcome, request.http_status, attempt.outcome) == (
+        "cancelled",
+        200,
+        "cancelled",
+    )
