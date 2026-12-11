@@ -41,7 +41,7 @@ export async function apiFetch(
   return { data: await response.json(), requestId };
 }
 
-async function apiError(response: Response, requestId: string | null): Promise<ApiError> {
+export async function apiError(response: Response, requestId: string | null): Promise<ApiError> {
   const fallback = `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
   let parsed: unknown = null;
   try {
