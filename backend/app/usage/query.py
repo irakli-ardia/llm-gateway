@@ -34,7 +34,11 @@ def _day(text: str, name: str) -> date:
 def day_range(start: str | None, end: str | None) -> tuple[datetime, datetime]:
     """UTC [start 00:00, end+1 day 00:00): both selected days included; default the last 7."""
     last = _day(end, "to") if end else datetime.now(UTC).date()
-    first = _day(start, "from") if start else last - timedelta(days=6)
+    try:
+        first = _day(start, "from") if start else last - timedelta(days=6)
+        stop = last + timedelta(days=1)
+    except OverflowError:
+        raise _bad("The date range is out of bounds.") from None
     if first > last:
         raise _bad("from must not be after to.")
     if (last - first).days >= MAX_DAYS:
@@ -42,7 +46,7 @@ def day_range(start: str | None, end: str | None) -> tuple[datetime, datetime]:
     midnight = datetime.min.time()
     return (
         datetime.combine(first, midnight, UTC),
-        datetime.combine(last + timedelta(days=1), midnight, UTC),
+        datetime.combine(stop, midnight, UTC),
     )
 
 

@@ -113,7 +113,7 @@ def test_pagination_across_equal_timestamps(api: TestClient, db: Path) -> None:
         {"before": "2026-12-10T00:00:00Z|a b"},
         {"limit": 0}, {"limit": 101}, {"status": "weird"}, {"key_id": 2**63}, {"key_id": 0},
         {"from": "2026-12-11", "to": "2026-12-10"}, {"from": "2025-12-09"}, {"from": "2026-02-30"},
-        {"from": "1700000000"}, {"to": "x"},
+        {"from": "1700000000"}, {"to": "x"}, {"to": "9999-12-31"},
     ],
 )  # fmt: skip
 def test_invalid_input_is_rejected(api: TestClient, params: dict[str, Any]) -> None:

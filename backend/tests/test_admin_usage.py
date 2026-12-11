@@ -92,7 +92,15 @@ def test_group_by_model_values(api: TestClient) -> None:
 
 
 @pytest.mark.parametrize(
-    "params", [{"group_by": "week"}, {"key_id": 0}, {"from": "2026-12-11"}, {"from": "2025-01-01"}]
+    "params",
+    [
+        {"group_by": "week"},
+        {"key_id": 0},
+        {"from": "2026-12-11"},
+        {"from": "2025-01-01"},
+        {"to": "0001-01-02"},
+        {"to": "9999-12-31"},
+    ],
 )
 def test_invalid_input_is_rejected(api: TestClient, params: dict[str, Any]) -> None:
     assert get(api, **params).status_code in (400, 422)
