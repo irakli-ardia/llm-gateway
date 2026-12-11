@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = ROOT / ".env"
 DEFAULT_DB_PATH = "backend/data/gateway.db"
 SERVE_REQUIRED = ("KODIKROUTER_API_KEY", "GATEWAY_ADMIN_TOKEN")
+MIN_ADMIN_TOKEN_LENGTH = 32
 
 
 def load_env(env_file: Path = ENV_FILE) -> dict[str, str]:
@@ -65,9 +66,14 @@ def load_serve_settings(env_file: Path = ENV_FILE) -> Settings:
     missing = [name for name in SERVE_REQUIRED if not env.get(name)]
     if missing:
         raise RuntimeError(f"Missing required environment variable(s): {', '.join(missing)}")
+    fault = parse_fault(env.get("GATEWAY_FAULT", ""))
+    if len(env["GATEWAY_ADMIN_TOKEN"]) < MIN_ADMIN_TOKEN_LENGTH:
+        raise RuntimeError(
+            f"GATEWAY_ADMIN_TOKEN must be at least {MIN_ADMIN_TOKEN_LENGTH} characters."
+        )
     return Settings(
         env["KODIKROUTER_API_KEY"],
         env["GATEWAY_ADMIN_TOKEN"],
         db_path(env),
-        parse_fault(env.get("GATEWAY_FAULT", "")),
+        fault,
     )

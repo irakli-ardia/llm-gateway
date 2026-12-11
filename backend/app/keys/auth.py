@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.errors import GatewayError
 from app.keys.models import GatewayKey, utcnow
+from app.keys.throttle import client_ip, throttle_for
 
 PREFIX_LENGTH = 10  # "gw_" plus 7 characters: enough to recognise a key, useless to use it
 
@@ -23,14 +24,18 @@ def new_key() -> tuple[str, str, str]:
 
 def require_gateway_key(request: Request) -> int:
     """Sync on purpose (runs in the threadpool); the transaction ends before any provider call."""
+    throttle, ip = throttle_for(request.app), client_ip(request)
+    throttle.check(ip)
     scheme, _, secret = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not secret.strip():
+        throttle.record_failure(ip)
         raise GatewayError(401, "invalid_api_key", "Missing or invalid gateway API key.")
     with Session(request.app.state.engine) as session, session.begin():
         key = session.scalars(
             select(GatewayKey).where(GatewayKey.key_hash == key_digest(secret.strip()))
         ).first()
         if key is None or key.revoked_at is not None:
+            throttle.record_failure(ip)
             raise GatewayError(401, "invalid_api_key", "Missing or invalid gateway API key.")
         key.last_used_at = utcnow()
         request.state.key_id = key.id  # a rejected ledger row (e.g. 400) still names the key
@@ -38,10 +43,13 @@ def require_gateway_key(request: Request) -> int:
 
 
 def require_admin(request: Request) -> None:
+    throttle, ip = throttle_for(request.app), client_ip(request)
+    throttle.check(ip)
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     expected: str = request.app.state.settings.admin_token
     # Constant-time comparison, so response timing does not reveal how much of the token matched.
     if scheme.lower() != "bearer" or not secrets.compare_digest(
         token.strip().encode(), expected.encode()
     ):
+        throttle.record_failure(ip)
         raise GatewayError(401, "invalid_admin_token", "Missing or invalid admin token.")

@@ -8,15 +8,27 @@ from starlette.exceptions import HTTPException
 
 class GatewayError(Exception):
     def __init__(
-        self, status: int, code: str, message: str, type_: str = "invalid_request_error"
+        self,
+        status: int,
+        code: str,
+        message: str,
+        type_: str = "invalid_request_error",
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status, self.code, self.message, self.type = status, code, message, type_
+        self.headers = headers
 
 
-def error_response(status: int, message: str, type_: str, code: str | None) -> JSONResponse:
+def error_response(
+    status: int,
+    message: str,
+    type_: str,
+    code: str | None,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
     body = {"error": {"message": message, "type": type_, "param": None, "code": code}}
-    return JSONResponse(body, status_code=status)
+    return JSONResponse(body, status_code=status, headers=headers)
 
 
 def _validation_message(exc: RequestValidationError) -> str:
@@ -29,7 +41,7 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(GatewayError)
     async def gateway_error(request: Request, exc: GatewayError) -> JSONResponse:
         request.state.error_code = exc.code  # a rejected ledger row carries it
-        return error_response(exc.status, exc.message, exc.type, exc.code)
+        return error_response(exc.status, exc.message, exc.type, exc.code, exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
