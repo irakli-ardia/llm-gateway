@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 import uvicorn
+from conftest import TEST_CATALOG
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -321,7 +322,7 @@ def test_disconnect_before_first_body_iteration_still_finalizes(
         request = ChatRequestBody.model_validate(BODY)
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
             providers = {"kodikrouter": KodikRouter(client, "upstream-test-key")}
-            relay = await stream(request, load_catalog(), providers, call)
+            relay = await stream(request, load_catalog(TEST_CATALOG), providers, call)
             with pytest.raises(ClientDisconnect):  # raised before the body is iterated
                 await RelayResponse(relay)(_scope("unused"), receive, send)
             assert upstream.closed == 1  # by the relay, not by the end of the event loop

@@ -4,9 +4,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.chat.catalog import load_catalog
+from app.config import Settings
+from app.main import create_app
 
 
 def deployment(id_: str, **overrides: Any) -> dict[str, Any]:
@@ -34,10 +37,38 @@ def test_shipped_catalog_loads_and_warns_unverified(caplog: pytest.LogCaptureFix
     catalog = load_catalog()
     assert not catalog.verified
     assert "unverified" in caplog.text
-    assert [d.id for d in catalog.deployments("smart-chat") or []] == [
-        "smart-chat-primary",
-        "smart-chat-fallback",
+    deployments = catalog.deployments("smart-chat") or []
+    assert [(d.id, d.upstream_model) for d in deployments] == [
+        ("smart-chat-primary", "liquid/lfm-3-1.7b:free"),
+        ("smart-chat-fallback", "recursive/flint-v1.1:free"),
     ]
+    # Free-labelled models with estimated zero catalog prices, not guaranteed zero billing
+    assert [(d.input_price_per_1m, d.output_price_per_1m) for d in deployments] == [
+        (Decimal(0), Decimal(0))
+    ] * 2
+
+
+def test_app_starts_on_the_shipped_catalog(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production startup validates backend/catalog.json; undo the autouse test catalog here."""
+    monkeypatch.setattr("app.main.load_catalog", load_catalog)
+    monkeypatch.setattr("app.chat.catalog.load_catalog", load_catalog)
+    app = create_app(Settings("upstream-test-key", "admin-test-token", db))
+    with TestClient(app):
+        shipped = load_catalog()
+        assert app.state.catalog == shipped
+        assert [d.id for d in shipped.deployments("smart-chat") or []] == [
+            "smart-chat-primary",
+            "smart-chat-fallback",
+        ]
+
+
+def test_test_override_keeps_explicit_paths_and_defaults_to_the_fixture(tmp_path: Path) -> None:
+    from app.chat import catalog as module
+
+    [only] = module.load_catalog(one_alias(tmp_path, [deployment("d1")])).deployments("a") or []
+    assert only.id == "d1"  # an explicitly supplied catalog is never replaced
+    [primary, _] = module.load_catalog().deployments("smart-chat") or []
+    assert primary.input_price_per_1m == Decimal("0.15")  # the default is the fixed test catalog
 
 
 def test_valid_catalog_keeps_exact_decimal_prices(

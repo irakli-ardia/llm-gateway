@@ -181,6 +181,8 @@ Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never 
 
 **Unverified catalog.** `backend/catalog.json` has `"verified": false`: its upstream model IDs, prices and currency are placeholders until checked against KodikRouter with a real key, and the server logs a warning at startup.
 
+**Shipped deployments.** On 2026-12-12 a read-only KodikRouter model list showed no field that states Free status; the evidence is the `:free` ID suffix and a catalog price of exactly `0`. `smart-chat` therefore ships two deployments, `smart-chat-primary` (`liquid/lfm-3-1.7b:free`) and `smart-chat-fallback` (`recursive/flint-v1.1:free`), both priced `"0"`. They are Free-labelled models with estimated zero catalog prices, not guaranteed zero billing: the list marks every price `prices_are_estimates: true`, and these models report `provider_reported_with_catalog_fallback`, so the cost recorded comes from the provider when it reports one and the catalog price is only the fallback. Neither guarantees that nothing is billed. `make price-sync` reads this format (flat `input_price_per_1m` and `output_price_per_1m` as JSON numbers, `price_currency`, `pricing_basis: tokens`) and prints the estimate and billing-policy caveat on every changed price. Tests that exercise routing, cost and budgets run on a separate fixed catalog in `backend/tests/fixtures/catalog.json`.
+
 **Limitation: no live check.** No live KodikRouter check has been performed; all automated tests mock provider traffic at the HTTP transport. The catalog's live model IDs, prices and currency, and live usage reporting, fallback, streaming and client-disconnect behaviour, remain unverified.
 
 ## Extras

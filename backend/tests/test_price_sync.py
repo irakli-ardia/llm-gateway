@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from app.chat.catalog import Catalog
-from app.pricing.sync import SyncRefused, sync
+from app.pricing.sync import SyncRefused, parse_listing, sync
 
 CATALOG = {
     "verified": False,
@@ -27,9 +27,22 @@ CATALOG = {
 }
 
 
-def listing(**pricing: Any) -> dict[str, Any]:
-    base = {"currency": "USD", "unit": "per_1m_tokens", "input": "0.20", "output": "0.70"}
-    return {"data": [{"id": "up/a", "pricing": base | pricing}]}
+ENTRY = {
+    "id": "up/a",
+    "input_price_per_1m": 0.2,
+    "output_price_per_1m": 0.7,
+    "price_currency": "USD",
+    "pricing_basis": "tokens",
+    "prices_are_estimates": True,
+    "billing_policy": "provider_reported_with_catalog_fallback",
+}
+
+
+def listing(**fields: Any) -> dict[str, Any]:
+    """The real response shape, parsed the way price-sync parses it (JSON numbers as Decimal)."""
+    parsed = parse_listing(json.dumps({"data": [ENTRY | fields]}).encode())
+    assert isinstance(parsed, dict)
+    return parsed
 
 
 @pytest.fixture
@@ -39,9 +52,11 @@ def path(tmp_path: Path) -> Path:
     return p
 
 
-def test_preview_leaves_file_identical(path: Path) -> None:
+def test_preview_leaves_file_identical_and_keeps_the_caveats(path: Path) -> None:
     before = path.read_bytes()
-    assert len(sync(path, listing(), apply=False)) == 2
+    lines = sync(path, listing(), apply=False)
+    assert len(lines) == 2
+    assert all("[estimated; billing: provider_reported_with_catalog_fallback]" in x for x in lines)
     assert path.read_bytes() == before
 
 
@@ -49,11 +64,11 @@ def test_apply_changes_only_prices_and_twice_is_noop(path: Path) -> None:
     assert len(sync(path, listing(), apply=True)) == 2
     after = json.loads(path.read_text())
     dep = after["models"][0]["deployments"][0]
-    assert (dep["input_price_per_1m"], dep["output_price_per_1m"]) == ("0.20", "0.70")
+    assert (dep["input_price_per_1m"], dep["output_price_per_1m"]) == ("0.2", "0.7")
     expected = json.loads(json.dumps(CATALOG))
     expected["models"][0]["deployments"][0] |= {
-        "input_price_per_1m": "0.20",
-        "output_price_per_1m": "0.70",
+        "input_price_per_1m": "0.2",
+        "output_price_per_1m": "0.7",
     }
     assert after == expected  # verified, currency and membership untouched
     written = path.read_bytes()
@@ -61,22 +76,38 @@ def test_apply_changes_only_prices_and_twice_is_noop(path: Path) -> None:
     assert path.read_bytes() == written
 
 
-def test_per_token_units_are_scaled(path: Path) -> None:
-    sync(path, listing(unit="per_token", input="0.0000002", output="0.0000007"), apply=True)
+def test_numbers_are_decimal_not_binary_floats(path: Path) -> None:
+    raw = ENTRY | {"input_price_per_1m": "@a", "output_price_per_1m": "@b"}
+    text = (
+        json.dumps({"data": [raw]})
+        .replace('"@a"', "0.1000000000000000055511151231257827")
+        .replace('"@b"', "1e-06")
+    )
+    sync(path, parse_listing(text.encode()), apply=True)
     dep = json.loads(path.read_text())["models"][0]["deployments"][0]
-    assert dep["input_price_per_1m"] == "0.2000000"
+    assert dep["input_price_per_1m"] == "0.1000000000000000055511151231257827"
+    assert dep["output_price_per_1m"] == "0.000001"
+
+
+def test_a_zero_price_matches_a_zero_catalog_price(path: Path) -> None:
+    sync(path, listing(input_price_per_1m=0.0, output_price_per_1m=0), apply=True)
+    assert sync(path, listing(input_price_per_1m=0.0, output_price_per_1m=0), apply=True) == []
 
 
 @pytest.mark.parametrize(
     "bad",
     [
-        {"currency": "EUR"},
-        {"unit": None},
-        {"unit": "per_furlong"},
-        {"input": "abc"},
-        {"input": 0.2},
-        {"input": "-1"},
-        {"output": "NaN"},
+        {"price_currency": "EUR"},
+        {"price_currency": None},
+        {"pricing_basis": "provider_reported"},
+        {"pricing_basis": None},
+        {"prices_are_estimates": None},
+        {"prices_are_estimates": "yes"},
+        {"input_price_per_1m": None},
+        {"output_price_per_1m": "0.7"},
+        {"input_price_per_1m": True},
+        {"input_price_per_1m": -1},
+        {"output_price_per_1m": 1e30},
     ],
 )
 def test_refusals_leave_file_unchanged(path: Path, bad: dict[str, Any]) -> None:
@@ -86,12 +117,31 @@ def test_refusals_leave_file_unchanged(path: Path, bad: dict[str, Any]) -> None:
     assert path.read_bytes() == before
 
 
-def test_unlisted_model_and_huge_price_refuse(path: Path) -> None:
+def test_missing_price_field_refuses(path: Path) -> None:
+    entry = {k: v for k, v in ENTRY.items() if k != "output_price_per_1m"}
+    with pytest.raises(SyncRefused):
+        sync(path, {"data": [entry]}, apply=True)
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_json_numbers_refuse(token: str) -> None:
+    with pytest.raises(SyncRefused):
+        parse_listing(f'{{"data": [{{"input_price_per_1m": {token}}}]}}'.encode())
+
+
+def test_unlisted_duplicate_and_huge_entries_refuse(path: Path) -> None:
     before = path.read_bytes()
     with pytest.raises(SyncRefused):
         sync(path, {"data": []}, apply=True)
     with pytest.raises(SyncRefused):
-        sync(path, listing(input="1e999999"), apply=True)
+        sync(path, {"data": [ENTRY, ENTRY]}, apply=True)
+    huge = parse_listing(
+        json.dumps({"data": [ENTRY | {"input_price_per_1m": "@"}]})
+        .replace('"@"', "1e999999")
+        .encode()
+    )
+    with pytest.raises(SyncRefused):
+        sync(path, huge, apply=True)
     assert path.read_bytes() == before
 
 

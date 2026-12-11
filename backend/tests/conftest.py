@@ -9,12 +9,28 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.chat.catalog import Catalog, load_catalog
 from app.config import Settings
 from app.db import make_engine
 from app.keys.auth import new_key
 from app.keys.models import GatewayKey
 from app.main import create_app
 from app.seed import migrate
+
+TEST_CATALOG = Path(__file__).parent / "fixtures" / "catalog.json"
+
+
+@pytest.fixture(autouse=True)
+def fixed_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Routing, cost and budget tests run on fixed, distinct nonzero prices: the default catalog
+    is the fixture. Modules that imported load_catalog at import time (test_catalog.py) keep the
+    real function, which is how the shipped catalog and production startup stay covered."""
+
+    def fixed(path: Path = TEST_CATALOG) -> Catalog:
+        return load_catalog(path)
+
+    monkeypatch.setattr("app.main.load_catalog", fixed)
+    monkeypatch.setattr("app.chat.catalog.load_catalog", fixed)
 
 
 def _loopback(address: Any) -> bool:

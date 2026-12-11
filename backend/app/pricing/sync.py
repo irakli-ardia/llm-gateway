@@ -5,28 +5,34 @@ import os
 import stat
 import sys
 import tempfile
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import httpx
 
 from app.chat.catalog import CATALOG_FILE, Catalog
 
 MODELS_URL = "https://api.kodikrouter.ru/v1/models"
-_UNITS = {"per_1m_tokens": Decimal(1), "per_token": Decimal(1_000_000)}
 
 
 class SyncRefused(Exception):
     pass
 
 
+def _reject_constant(name: str) -> None:
+    raise SyncRefused("upstream JSON has a non-finite number")
+
+
+def parse_listing(raw: bytes) -> object:
+    """Prices are JSON numbers: read them as Decimal, never through binary floats."""
+    return json.loads(raw, parse_float=Decimal, parse_constant=_reject_constant)
+
+
 def _decimal(value: object) -> Decimal:
-    if not isinstance(value, str):
-        raise SyncRefused("upstream price is not a decimal string")
-    try:
-        price = Decimal(value)
-    except InvalidOperation:
-        raise SyncRefused("upstream price is not a decimal") from None
+    if isinstance(value, bool) or not isinstance(value, (Decimal, int)):
+        raise SyncRefused("upstream price is missing or not a number")
+    price = Decimal(value)
     if not price.is_finite() or price < 0:
         raise SyncRefused("upstream price must be finite and nonnegative")
     if price.adjusted() > 9:  # also keeps format(..., "f") from expanding a huge exponent
@@ -34,16 +40,22 @@ def _decimal(value: object) -> Decimal:
     return price
 
 
-def _upstream_prices(entry: object, currency: str) -> tuple[Decimal, Decimal]:
-    pricing = entry.get("pricing") if isinstance(entry, dict) else None
-    if not isinstance(pricing, dict):
-        raise SyncRefused("upstream entry has no pricing")
-    if pricing.get("currency") != currency:
+def _upstream_prices(entry: dict[str, Any], currency: str) -> tuple[Decimal, Decimal, str]:
+    """Input and output price per 1M tokens plus the caveat the upstream attaches to them."""
+    if entry.get("price_currency") != currency:
         raise SyncRefused("currency mismatch")
-    scale = _UNITS.get(str(pricing.get("unit")))
-    if scale is None:
-        raise SyncRefused("price units not stated")
-    return _decimal(pricing.get("input")) * scale, _decimal(pricing.get("output")) * scale
+    if entry.get("pricing_basis") != "tokens":
+        raise SyncRefused("price units not stated as per-token")
+    estimate = entry.get("prices_are_estimates")
+    if not isinstance(estimate, bool):
+        raise SyncRefused("upstream does not say whether prices are estimates")
+    policy = entry.get("billing_policy") or "unstated"
+    caveat = f"{'estimated' if estimate else 'exact'}; billing: {policy}"
+    return (
+        _decimal(entry.get("input_price_per_1m")),
+        _decimal(entry.get("output_price_per_1m")),
+        caveat,
+    )
 
 
 def sync(catalog_path: Path, listing: object, *, apply: bool) -> list[str]:
@@ -53,7 +65,10 @@ def sync(catalog_path: Path, listing: object, *, apply: bool) -> list[str]:
     data = listing.get("data") if isinstance(listing, dict) else None
     if not isinstance(data, list):
         raise SyncRefused("upstream list has no data array")
-    by_id = {e.get("id"): e for e in data if isinstance(e, dict)}
+    entries = [e for e in data if isinstance(e, dict)]
+    by_id = {e.get("id"): e for e in entries}
+    if len(by_id) != len(entries):
+        raise SyncRefused("upstream list repeats a model id")
     changes: list[str] = []
     for model in raw["models"]:
         for dep in model["deployments"]:
@@ -62,16 +77,11 @@ def sync(catalog_path: Path, listing: object, *, apply: bool) -> list[str]:
             entry = by_id.get(dep["upstream_model"])
             if entry is None:
                 raise SyncRefused(f"{dep['id']}: upstream model not listed")
-            new = dict(
-                zip(
-                    ("input_price_per_1m", "output_price_per_1m"),
-                    _upstream_prices(entry, catalog.currency),
-                    strict=True,
-                )
-            )
+            price_in, price_out, caveat = _upstream_prices(entry, catalog.currency)
+            new = {"input_price_per_1m": price_in, "output_price_per_1m": price_out}
             for field, price in new.items():
                 if Decimal(dep[field]) != price:
-                    changes.append(f"{dep['id']} {field}: {dep[field]} -> {price}")
+                    changes.append(f"{dep['id']} {field}: {dep[field]} -> {price} [{caveat}]")
                     dep[field] = format(price, "f")
     try:
         Catalog.model_validate(raw)
@@ -96,7 +106,7 @@ def main() -> int:
     try:
         response = httpx.get(MODELS_URL, headers={"Authorization": f"Bearer {key}"}, timeout=30)
         response.raise_for_status()
-        changes = sync(CATALOG_FILE, response.json(), apply=apply)
+        changes = sync(CATALOG_FILE, parse_listing(response.content), apply=apply)
     except (SyncRefused, httpx.HTTPError, ValueError) as exc:
         print(
             f"price-sync refused: {type(exc).__name__}: {exc}"
