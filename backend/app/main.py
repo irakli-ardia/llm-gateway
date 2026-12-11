@@ -21,6 +21,8 @@ from app.usage.ledger import record_rejection
 from app.usage.routes import router as usage_router
 
 logger = logging.getLogger(__name__)
+# Own handler: uvicorn configures only its loggers, so INFO from the root would be dropped.
+access_log = logging.getLogger("app.access")
 CHAT_PATH = "/v1/chat/completions"
 
 
@@ -55,6 +57,10 @@ def create_app(
                 yield
         finally:
             app.state.engine.dispose()
+
+    if not access_log.handlers:
+        access_log.addHandler(logging.StreamHandler())
+        access_log.setLevel(logging.INFO)
 
     app = FastAPI(title="LLM Gateway", lifespan=lifespan)
     install_error_handlers(app)
@@ -92,6 +98,15 @@ def create_app(
                 )
             )
         response.headers["X-Request-ID"] = rid
+        # Path only: never the query string, headers or bodies. Streams log at headers.
+        access_log.info(
+            "%s %s %s %d %d",
+            rid,
+            request.method,
+            request.url.path,
+            response.status_code,
+            round((time.monotonic() - began) * 1000),
+        )
         return response
 
     return app
