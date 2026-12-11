@@ -205,7 +205,7 @@ Deferred means not started; there is no partial work.
 
 ## Known limitations
 
-- The live KodikRouter path is unverified: the catalog is `"verified": false`, and no live streaming, fallback or client-disconnect check has been done.
+- The live KodikRouter path is unverified: the catalog is `"verified": false`, and no live streaming, fallback or client-disconnect check has been done. The owner waived the live demo because no spending limit was approved.
 - A client disconnect while the gateway waits for the first upstream chunk can leave the request unfinished, and unfinished rows are never cleaned up.
 - 400 messages repeat the caller's unknown field names.
 - Usage is aggregated in Python, which suits demo-sized data.
@@ -220,7 +220,7 @@ The evidence is automated and mocked: the SDK test (`backend/tests/test_sdk.py`)
 | Item | Status |
 | --- | --- |
 | Whole-repository audit | run, verdict Partial (not Complete): 0 Critical, High or Medium findings and 10 Low (1 confirmed, 9 suspected), none fixed; 44 of 44 units inspected; 35 of 136 items independently reviewed, 101 unreviewed (tests and trivial files excluded by approval, lockfiles as boundary); independence attested, not cryptographically proven |
-| Live KodikRouter check | not run |
+| Live KodikRouter check | waived by the owner (no spending limit approved); not run, so the result is not fully verified |
 | CI | not checked (the workflow has not been run from here) |
 | `docs-check --strict` | passes locally (see the progress tracker for the last run) |
 | Clean-clone rehearsal | run on `1994bce`, with gaps listed in the [report](docs/rehearsal-report.md) |
