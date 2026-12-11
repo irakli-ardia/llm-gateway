@@ -16,6 +16,7 @@ from app.config import ROOT, Settings, load_serve_settings
 from app.db import make_engine
 from app.errors import error_response, install_error_handlers
 from app.keys.routes import router as keys_router
+from app.logging_setup import configure_access_log
 from app.providers.kodikrouter import KodikRouter
 from app.usage.ledger import record_rejection
 from app.usage.routes import router as usage_router
@@ -58,9 +59,7 @@ def create_app(
         finally:
             app.state.engine.dispose()
 
-    if not access_log.handlers:
-        access_log.addHandler(logging.StreamHandler())
-        access_log.setLevel(logging.INFO)
+    configure_access_log(access_log)
 
     app = FastAPI(title="LLM Gateway", lifespan=lifespan)
     install_error_handlers(app)
