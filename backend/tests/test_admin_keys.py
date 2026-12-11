@@ -121,9 +121,9 @@ def test_list_is_newest_first_and_includes_revoked_keys(client: TestClient) -> N
     assert [k["name"] for k in keys] == ["second", "first"]
     assert keys[0]["id"] == second["id"] and keys[0]["revoked_at"] is None
     assert is_utc(keys[1]["revoked_at"])
-    assert all(
-        set(k) == {"id", "name", "prefix", "created_at", "last_used_at", "revoked_at"} for k in keys
-    )
+    fields = {"id", "name", "prefix", "created_at", "last_used_at", "revoked_at"}
+    fields |= {"rate_limit_per_minute", "budget"}
+    assert all(set(k) == fields for k in keys)
 
 
 def test_no_keys_yet_is_an_empty_list(client: TestClient) -> None:

@@ -82,4 +82,28 @@ describe("keys screen", () => {
 
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Revoke ci" }));
   });
+
+  it("sends configured limits and shows the limits the gateway returns", async () => {
+    const limited = { ...KEY, rate_limit_per_minute: 30, budget: "1.50" };
+    serve({ data: [] }, { ...limited, secret: SECRET }, { data: [limited, KEY] });
+
+    fireEvent.change(await screen.findByLabelText("Key name"), { target: { value: "ci" } });
+    fireEvent.change(screen.getByLabelText("Requests per minute (optional)"), {
+      target: { value: "30" },
+    });
+    fireEvent.change(screen.getByLabelText("Spending cap (optional)"), {
+      target: { value: " 1.50 " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create key" }));
+
+    expect(await screen.findByText("30/min, cap 1.50")).toBeTruthy();
+    expect(screen.getByLabelText("Requests per minute (optional)")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("Spending cap (optional)")).toHaveProperty("value", "");
+    expect(screen.getByText("None")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith("/admin/keys", {
+      method: "POST",
+      headers: { Authorization: "Bearer adm", "Content-Type": "application/json" },
+      body: '{"name":"ci","rate_limit_per_minute":30,"budget":"1.50"}',
+    });
+  });
 });

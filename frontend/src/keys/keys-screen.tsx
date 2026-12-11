@@ -8,6 +8,8 @@ type Key = {
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
+  rateLimit: number | null;
+  budget: string | null;
 };
 
 type Props = { token: string; onUnauthorized: () => void };
@@ -33,17 +35,26 @@ function parseKey(value: unknown): Key {
     createdAt: value.created_at,
     lastUsedAt: typeof value.last_used_at === "string" ? value.last_used_at : null,
     revokedAt: typeof value.revoked_at === "string" ? value.revoked_at : null,
+    rateLimit: typeof value.rate_limit_per_minute === "number" ? value.rate_limit_per_minute : null,
+    budget: typeof value.budget === "string" ? value.budget : null,
   };
 }
 
 /** "2026-12-11T09:30:00.123Z" → "2026-12-11 09:30:00 UTC"; the gateway always sends UTC. */
 const utc = (iso: string) => `${iso.slice(0, 19).replace("T", " ")} UTC`;
 
+const limits = (key: Key) =>
+  [key.rateLimit !== null && `${key.rateLimit}/min`, key.budget !== null && `cap ${key.budget}`]
+    .filter(Boolean)
+    .join(", ") || "None";
+
 export function KeysScreen({ token, onUnauthorized }: Props) {
   const [keys, setKeys] = useState<Key[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [name, setName] = useState("");
+  const [rateLimit, setRateLimit] = useState("");
+  const [budget, setBudget] = useState("");
   const [created, setCreated] = useState<{ name: string; secret: string } | null>(null);
   const [copyStatus, setCopyStatus] = useState("");
   const [confirming, setConfirming] = useState<number | null>(null);
@@ -104,7 +115,11 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
       const { data } = await apiFetch("/admin/keys", {
         token,
         method: "POST",
-        body: { name: name.trim() },
+        body: {
+          name: name.trim(),
+          ...(rateLimit.trim() && { rate_limit_per_minute: Number(rateLimit) }),
+          ...(budget.trim() && { budget: budget.trim() }),
+        },
       });
       const key = parseKey(data);
       if (!isRecord(data) || typeof data.secret !== "string") {
@@ -113,6 +128,8 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
       setCreated({ name: key.name, secret: data.secret });
       setCopyStatus("");
       setName("");
+      setRateLimit("");
+      setBudget("");
       await load();
     } catch (error) {
       fail(error, setActionError);
@@ -205,6 +222,7 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
               <th scope="col">Prefix</th>
               <th scope="col">Created</th>
               <th scope="col">Last used</th>
+              <th scope="col">Limits</th>
               <th scope="col">Status</th>
               <th scope="col">Action</th>
             </tr>
@@ -218,6 +236,7 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
                 </td>
                 <td>{utc(key.createdAt)}</td>
                 <td>{key.lastUsedAt ? utc(key.lastUsedAt) : "Never used"}</td>
+                <td>{limits(key)}</td>
                 <td>{key.revokedAt ? `Revoked ${utc(key.revokedAt)}` : "Active"}</td>
                 <td>{action(key)}</td>
               </tr>
@@ -238,6 +257,22 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
           maxLength={100}
           value={name}
           onChange={(event) => setName(event.target.value)}
+        />{" "}
+        <label htmlFor="key-rate">Requests per minute (optional)</label>{" "}
+        <input
+          id="key-rate"
+          type="number"
+          min={1}
+          step={1}
+          value={rateLimit}
+          onChange={(event) => setRateLimit(event.target.value)}
+        />{" "}
+        <label htmlFor="key-budget">Spending cap (optional)</label>{" "}
+        <input
+          id="key-budget"
+          inputMode="decimal"
+          value={budget}
+          onChange={(event) => setBudget(event.target.value)}
         />{" "}
         <button type="submit" disabled={busy || !name.trim()}>
           Create key

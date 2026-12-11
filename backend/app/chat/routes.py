@@ -1,17 +1,41 @@
 import time
+from collections.abc import Callable
 from typing import Annotated, Any
 
+import anyio
 from fastapi import APIRouter, Depends, Request, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
 
 from app.chat import router as chat_router
 from app.chat.catalog import Catalog
 from app.chat.schemas import ChatRequest
-from app.chat.stream import RelayResponse
+from app.chat.stream import Relay, RelayResponse
 from app.keys.auth import require_gateway_key
+from app.keys.manage import enforce_limits, release_unused
 from app.usage.ledger import start_request
 
 router = APIRouter(prefix="/v1")
+
+
+async def _settle(release: Callable[[], None]) -> None:
+    """Runs to the end even while the request is being cancelled: a skipped settle strands holds."""
+    with anyio.CancelScope(shield=True):
+        await run_in_threadpool(release)
+
+
+class _ReleasingResponse(RelayResponse):
+    """Settles the budget holds after the relay is finalized, however the stream ends."""
+
+    def __init__(self, relay: Relay, release: Callable[[], None]) -> None:
+        super().__init__(relay)
+        self._release = release
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await _settle(self._release)
 
 
 @router.get("/models")
@@ -31,25 +55,40 @@ async def chat_completions(
     response: Response,
     key_id: Annotated[int, Depends(require_gateway_key)],
 ) -> Any:
-    call = chat_router.Call(
-        request.app.state.engine,
-        request.state.request_id,
-        time.monotonic(),
-        request.app.state.settings.fault,
+    release = await run_in_threadpool(
+        enforce_limits, request.app, key_id, body, request.state.request_id
     )
-    await run_in_threadpool(
-        start_request, call.engine, call.request_id, key_id, body.model, body.stream
-    )
-    request.state.chat_started = True  # from here the router finalizes the row, not middleware
-    catalog, providers = request.app.state.catalog, request.app.state.providers
-    if body.stream:
-        relay = await chat_router.stream(body, catalog, providers, call)
+    handed_off = False
+    try:
+        call = chat_router.Call(
+            request.app.state.engine,
+            request.state.request_id,
+            time.monotonic(),
+            request.app.state.settings.fault,
+        )
         try:
-            return RelayResponse(relay)
-        except BaseException:  # the response never ran, so nothing else will close the relay
-            await relay.close("cancelled")
+            await run_in_threadpool(
+                start_request, call.engine, call.request_id, key_id, body.model, body.stream
+            )
+        except BaseException:  # nothing was sent upstream, so nothing can have been billed
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(release_unused, call.engine, call.request_id)
             raise
-    deployment, completion = await chat_router.complete(body, catalog, providers, call)
+        request.state.chat_started = True  # from here the router finalizes the row, not middleware
+        catalog, providers = request.app.state.catalog, request.app.state.providers
+        if body.stream:
+            relay = await chat_router.stream(body, catalog, providers, call)
+            try:
+                response_ = _ReleasingResponse(relay, release)
+                handed_off = True  # the response releases once the relay has been finalized
+                return response_
+            except BaseException:  # the response never ran, so nothing else will close the relay
+                await relay.close("cancelled")
+                raise
+        deployment, completion = await chat_router.complete(body, catalog, providers, call)
+    finally:
+        if not handed_off:
+            await _settle(release)  # the router has finalized the row (or the call never started)
     response.headers["X-Gateway-Deployment"] = deployment.id
     # Rebuilt from the validated model: the alias replaces the upstream model, extras are dropped.
     return {
