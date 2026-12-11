@@ -17,6 +17,7 @@ from app.db import make_engine
 from app.errors import error_response, install_error_handlers
 from app.keys.routes import router as keys_router
 from app.logging_setup import configure_access_log
+from app.metrics import router as metrics_router
 from app.providers.kodikrouter import KodikRouter
 from app.usage.ledger import record_rejection
 from app.usage.routes import router as usage_router
@@ -66,6 +67,7 @@ def create_app(
     app.include_router(chat_router)
     app.include_router(keys_router)
     app.include_router(usage_router)
+    app.include_router(metrics_router)
 
     @app.middleware("http")
     async def request_id(
