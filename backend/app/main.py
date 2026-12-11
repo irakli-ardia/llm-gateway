@@ -16,6 +16,7 @@ from app.errors import error_response, install_error_handlers
 from app.keys.routes import router as keys_router
 from app.providers.kodikrouter import KodikRouter
 from app.usage.ledger import record_rejection
+from app.usage.routes import router as usage_router
 
 logger = logging.getLogger(__name__)
 CHAT_PATH = "/v1/chat/completions"
@@ -52,6 +53,7 @@ def create_app(
     install_error_handlers(app)
     app.include_router(chat_router)
     app.include_router(keys_router)
+    app.include_router(usage_router)
 
     @app.middleware("http")
     async def request_id(
