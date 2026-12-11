@@ -1,0 +1,61 @@
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.75rem;
+  margin: 0 0 1rem;
+}
+
+.tiles div {
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.tiles dt {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.tiles dd {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+@media (max-width: 48rem) {
+  .filters label {
+    flex: 1 1 9rem;
+  }
+}
+
+figure {
+  margin: 0 0 1rem;
+}
+
+figure svg {
+  display: block;
+  max-height: 12rem;
+  overflow: visible;
+  padding-top: 1rem;
+}

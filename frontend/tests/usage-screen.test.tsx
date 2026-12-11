@@ -1,0 +1,169 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { UsageScreen } from "../src/usage/usage-screen";
+
+const fetchMock = vi.fn<typeof fetch>();
+const TOTALS = {
+  requests: 2,
+  in_flight: 0,
+  incomplete: 0,
+  input_tokens: 10,
+  output_tokens: 5,
+  total_tokens: 15,
+  cost: "0.0000003",
+  currency: "USD",
+};
+const USAGE = {
+  aliases: ["smart-chat"],
+  totals: TOTALS,
+  series: [{ date: "2026-12-11", requests: 2 }],
+  providers: [{ provider: "p1", failed: 1, succeeded: 1, cancelled: 0, error_rate: 0.5 }],
+};
+const row = (id: string) => ({
+  id,
+  key_id: 1,
+  alias: "smart-chat",
+  started_at: "2026-12-11T09:30:00Z",
+  latency_ms: 10,
+  provider: "p1",
+  http_status: 200,
+  outcome: "success",
+  error_code: null,
+  input_tokens: 1,
+  output_tokens: 2,
+  cost: "0.0000001",
+  currency: "USD",
+});
+const KEYS = { data: [{ id: 1, name: "ci" }] };
+
+afterEach(() => {
+  cleanup();
+  fetchMock.mockReset();
+  vi.unstubAllGlobals();
+});
+
+/** Routes by path so the order of the three parallel calls does not matter. */
+function serve(handlers: Record<string, () => Response>) {
+  fetchMock.mockImplementation((input) => {
+    const path = String(input).split("?")[0] ?? "";
+    const handler = handlers[path];
+    return Promise.resolve(handler ? handler() : new Response("{}", { status: 404 }));
+  });
+  vi.stubGlobal("fetch", fetchMock);
+}
+
+const requestRows = () =>
+  within(screen.getByRole("table", { name: "Recent requests, newest first" })).getAllByRole("row");
+const urls = () => fetchMock.mock.calls.map(([input]) => String(input));
+
+describe("usage screen", () => {
+  it("shows totals, chart, providers and requests", async () => {
+    serve({
+      "/admin/usage": () => Response.json(USAGE),
+      "/admin/requests": () => Response.json({ data: [row("r1")], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+
+    expect(screen.getByRole("status").textContent).toContain("Loading");
+    expect(await screen.findByText("0.0000003 USD")).toBeTruthy();
+    expect(screen.getByText("50.0%")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Requests per day" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("explains an empty result differently with and without filters", async () => {
+    const empty = { ...USAGE, totals: { ...TOTALS, requests: 0 }, providers: [] };
+    serve({
+      "/admin/usage": () => Response.json(empty),
+      "/admin/requests": () => Response.json({ data: [], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+
+    expect(await screen.findByText("No requests yet.")).toBeTruthy();
+    fireEvent.change(await screen.findByLabelText("Model"), { target: { value: "smart-chat" } });
+    expect(await screen.findByText("No requests match these filters.")).toBeTruthy();
+    await waitFor(() => expect(urls().some((u) => u.includes("model=smart-chat"))).toBe(true));
+  });
+
+  it("refetches on grouping change and shows the group table", async () => {
+    const grouped = { ...USAGE, groups: [{ key: 1, totals: TOTALS, series: USAGE.series }] };
+    let body: unknown = USAGE;
+    serve({
+      "/admin/usage": () => Response.json(body),
+      "/admin/requests": () => Response.json({ data: [row("r1")], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    await screen.findByText("0.0000003 USD");
+
+    body = grouped;
+    fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "key" } });
+
+    expect(await screen.findByRole("table", { name: "Usage by key" })).toBeTruthy();
+    expect(urls().some((u) => u.includes("group_by=key"))).toBe(true);
+  });
+
+  it("appends the next page and resets it when a filter changes", async () => {
+    const pages = [
+      { data: [row("r1")], next_before: "c1" },
+      { data: [row("r2")], next_before: null },
+    ];
+    serve({
+      "/admin/usage": () => Response.json(USAGE),
+      "/admin/requests": () =>
+        Response.json(pages.shift() ?? { data: [row("r1")], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(requestRows()).toHaveLength(3));
+    expect(urls().some((u) => u.includes("before=c1"))).toBe(true);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "model" } });
+    await waitFor(() => expect(requestRows()).toHaveLength(2));
+  });
+
+  it("shows an error with Retry and recovers", async () => {
+    let fail = true;
+    serve({
+      "/admin/usage": () =>
+        fail
+          ? Response.json({ error: { message: "boom", code: "x" } }, { status: 500 })
+          : Response.json(USAGE),
+      "/admin/requests": () => Response.json({ data: [], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+
+    expect((await screen.findByRole("alert")).textContent).toContain("boom");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("0.0000003 USD")).toBeTruthy();
+  });
+
+  it("shows the error state, not a crash, for a malformed response", async () => {
+    serve({
+      "/admin/usage": () => Response.json({ nonsense: true }),
+      "/admin/requests": () => Response.json({ data: [], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("unexpected usage data");
+  });
+
+  it("signs out on 401", async () => {
+    const onUnauthorized = vi.fn();
+    serve({
+      "/admin/usage": () => Response.json({ error: { message: "no" } }, { status: 401 }),
+      "/admin/requests": () => Response.json({ error: { message: "no" } }, { status: 401 }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="bad" onUnauthorized={onUnauthorized} />);
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalled());
+  });
+});

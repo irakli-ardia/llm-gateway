@@ -2,8 +2,9 @@ import { useCallback, useState } from "react";
 import { AdminGate } from "./admin-gate";
 import { KeysScreen } from "./keys/keys-screen";
 import { PlaygroundScreen } from "./playground/playground-screen";
+import { UsageScreen } from "./usage/usage-screen";
 
-const TABS = ["Keys", "Playground"] as const;
+const TABS = ["Keys", "Playground", "Usage"] as const;
 
 export function App() {
   const [token, setToken] = useState<string | null>(null);
@@ -47,6 +48,8 @@ export function App() {
           <div hidden={tab !== "Playground"}>
             <PlaygroundScreen token={token} onUnauthorized={signOut} />
           </div>
+          {/* Mounted only while shown so every visit reads fresh numbers. */}
+          {tab === "Usage" && <UsageScreen token={token} onUnauthorized={signOut} />}
         </>
       )}
     </main>

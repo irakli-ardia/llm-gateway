@@ -8,14 +8,20 @@ environment or `.env`. Create a gateway key on the Keys screen first.
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx
 import uvicorn
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.config import ROOT, Settings, load_env, parse_fault
+from app.db import make_engine
 from app.main import create_app
 from app.seed import migrate
+from app.usage.models import ChatRequest, DeploymentAttempt
 
 DB_PATH = ROOT / "backend" / "data" / "mock.db"
 WORDS = "This is a canned answer from the mock upstream, streamed one word at a time.".split(" ")
@@ -48,11 +54,59 @@ def reply(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json=body | {"usage": USAGE})
 
 
+# (days ago, request id, outcome, attempts of (provider, outcome, input tokens, cost))
+SEED: list[tuple[int, str, str, list[tuple[str, str, int | None, Decimal | None]]]] = [
+    (0, "seed-a", "success", [("mock", "success", 12, Decimal("0.0000012"))]),
+    (
+        1,
+        "seed-b",
+        "success",
+        [("mock", "error", None, None), ("mock", "success", 8, Decimal("0.0000008"))],
+    ),
+    (1, "seed-c", "error", [("mock", "error", None, None)]),
+    (3, "seed-d", "success", [("mock", "success", 20, Decimal("0.000002"))]),
+]
+
+
+def seed_usage() -> None:
+    """Add a small known dataset once, so the Usage screen has numbers at first run."""
+    engine = make_engine(DB_PATH)
+    with Session(engine) as session, session.begin():
+        if session.scalar(select(ChatRequest.id).where(ChatRequest.id == "seed-a")):
+            return
+        noon = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+        for ago, rid, outcome, attempts in SEED:
+            at = noon - timedelta(days=ago)
+            session.add(
+                ChatRequest(
+                    id=rid,
+                    alias="smart-chat",
+                    key_id=None,
+                    started_at=at,
+                    outcome=outcome,
+                    latency_ms=100,
+                    usage_complete=outcome == "success",
+                )
+            )
+            session.flush()
+            for no, (provider, result, tokens, cost) in enumerate(attempts, 1):
+                session.add(DeploymentAttempt(
+                    request_id=rid, attempt_no=no, provider=provider, deployment_id="mock",
+                    upstream_model="mock", input_price_per_1m=Decimal(1),
+                    output_price_per_1m=Decimal(1),
+                    currency="USD", started_at=at, finished_at=at, latency_ms=50, outcome=result,
+                    injected=False, input_tokens=tokens, output_tokens=None, cost=cost,
+                    usage_complete=cost is not None,
+                ))  # fmt: skip
+    engine.dispose()
+
+
 def main() -> None:
     env = load_env()
     if not env.get("GATEWAY_ADMIN_TOKEN"):
         raise SystemExit("GATEWAY_ADMIN_TOKEN is not set; run `make start` once or export it.")
     migrate(DB_PATH)
+    seed_usage()
     settings = Settings(
         "mock-placeholder-key",
         env["GATEWAY_ADMIN_TOKEN"],
