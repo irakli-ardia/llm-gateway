@@ -113,6 +113,8 @@ def test_missing_usage_is_null(api: TestClient, upstream: Upstream) -> None:
         {"messages": []},
         {"messages": [{"role": "tool", "content": "x"}]},
         {"messages": [{"role": "user", "content": ["x"]}]},
+        {"messages": MESSAGES * 257},
+        {"messages": [{"role": "user", "content": "x" * 200_001}]},
     ],
 )
 def test_invalid_request_is_400(
@@ -128,6 +130,18 @@ def test_invalid_request_is_400(
     )
     assert response.headers["X-Request-ID"]
     assert upstream.requests == []
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [MESSAGES * 256, [{"role": "user", "content": "x" * 200_000}]],
+    ids=["256-messages", "200000-characters"],
+)
+def test_size_limit_boundaries_are_accepted(
+    messages: list[dict[str, str]], api: TestClient, upstream: Upstream
+) -> None:
+    assert api.post(PATH, json=BODY | {"messages": messages}).status_code == 200
+    assert len(upstream.requests) == 1
 
 
 def test_unknown_model_is_404(api: TestClient, upstream: Upstream) -> None:
