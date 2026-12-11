@@ -6,7 +6,16 @@ Before pushing, run `make lint`, `make typecheck`, `make test` and `node scripts
 
 Optional: enable the commit-message and pre-push hooks with `node scripts/git/conventions.mjs install-hooks`.
 
-Prerequisites: Python 3.11+ with `uv`, Node 22+ with npm, and `make`. Docker Compose arrives in M5.
+Prerequisites: Python 3.11+ with `uv`, Node 22+ with npm, and `make`. Docker with Compose is needed only for the Docker path below.
+
+## Architecture and request flow
+
+One FastAPI process serves the API and the built React console on one origin. Chain: handler → router → provider adapter (the only KodikRouter-specific code); recorder → SQLite (Alembic only) → admin API → console.
+
+1. **Request flow.** Authenticate the gateway key (SHA-256 digest lookup), resolve the alias to ordered deployments, open the request row, try each deployment once in order. Fallback only on timeout, 429, 502, 503 or 504, and only before any output goes downstream. Responses carry `X-Gateway-Deployment` and `X-Request-ID`. For streams the router reads the first upstream chunk before committing headers, so a failure there can still fall back.
+2. **Accounting.** One request row and N attempt rows. An attempt copies its price snapshot, so catalog edits never rewrite history. Cost is a pure `Decimal` function stored as TEXT. Missing usage stays null, never zero, and shows as incomplete beside the known totals. The request is finalized once.
+3. **Failure handling.** OpenAI-shaped errors. After a stream commits, the router never switches models; it sends a sanitized SSE error and records the failure with usage only as reported. A client Stop records `cancelled`. Secrets, prompts and outputs are never logged; the access log has one line per request (`request_id method path status latency_ms`) with no headers, query string or bodies.
+4. **Deployment.** `make start` locally or `make docker-start` with Compose; both migrate and seed first.
 
 ## Quick start
 
@@ -21,6 +30,29 @@ make start                # builds the console, seeds, then serves API and conso
 Lockfiles: after editing dependencies, re-lock with `cd backend && uv lock` or `cd frontend && npm install --ignore-scripts`, then commit `uv.lock` / `package-lock.json`.
 
 Commands: `make dev` (API with reload and Vite), `make test` (offline backend and frontend tests), `make check` (lint, type checks, tests, production frontend build).
+
+## Docker Compose path
+
+```sh
+cp .env.example .env      # then set KODIKROUTER_API_KEY
+make docker-start         # seeds in a throwaway container (secrets print once), then `docker compose up`
+```
+
+Second to `make start`, which stays the local path. The image builds the console with Node 22 and runs the API on Python 3.12 slim as your host user (`HOST_UID`/`HOST_GID`, set by the make target) so `.env` and `backend/data/` stay host-owned. The port is published on `127.0.0.1:8000` only. The seed container is removed after it runs, so the secrets are not in `docker compose logs`. Run Compose through `make docker-start`: plain `docker compose` without `HOST_UID`/`HOST_GID` has no valid user. After code changes run `docker compose build` first, or the old image is reused. `make docker-start` also tightens `.env` to mode 600.
+
+Checked only on macOS. Linux file ownership is unverified.
+
+### Reset
+
+The database lives in `backend/data/` (a bind directory); the admin token lives in the host `.env`, which Docker never owns.
+
+| Command | Database and demo key | Admin token in `.env` |
+| --- | --- | --- |
+| `docker compose down` / `up` | persist | persists |
+| `docker compose down -v` | kept (bind directory, not a volume) | persists |
+| Full reset | delete `backend/data/` | delete the `GATEWAY_ADMIN_TOKEN=` line |
+
+After deleting `backend/data/` and re-seeding, the database is new and a new demo key prints; the admin token is unchanged and does not print unless you also removed its line.
 
 ## Calling the API
 
@@ -150,6 +182,47 @@ Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never 
 **Unverified catalog.** `backend/catalog.json` has `"verified": false`: its upstream model IDs, prices and currency are placeholders until checked against KodikRouter with a real key, and the server logs a warning at startup.
 
 **Limitation: no live check.** No live KodikRouter check has been performed; all automated tests mock provider traffic at the HTTP transport. The catalog's live model IDs, prices and currency, and live usage reporting, fallback, streaming and client-disconnect behaviour, remain unverified.
+
+## Extras
+
+| Extra | Status |
+| --- | --- |
+| Mid-stream failure handling | implemented |
+| Cancellation (client Stop) | implemented |
+| Request-ID access log | implemented |
+| CI (lint, types, tests, frontend build) | implemented |
+| Price sync | deferred |
+| Circuit breaker | deferred |
+| Per-key rate limits and budgets | deferred |
+| Routing strategies | deferred |
+| Caching | deferred |
+| Token estimation | deferred |
+| Tool calling | deferred |
+| Second provider | deferred |
+| Prometheus metrics and load testing | deferred |
+
+Deferred means not started; there is no partial work.
+
+## Known limitations
+
+- The live KodikRouter path is unverified: the catalog is `"verified": false`, and no live streaming, fallback or client-disconnect check has been done.
+- A client disconnect while the gateway waits for the first upstream chunk can leave the request unfinished, and unfinished rows are never cleaned up.
+- 400 messages repeat the caller's unknown field names.
+- Usage is aggregated in Python, which suits demo-sized data.
+- Docker was checked only on macOS.
+
+## Evidence without the live demo
+
+The evidence is automated and mocked: the SDK test (`backend/tests/test_sdk.py`), routing, streaming and ledger tests, and the mock launcher (`tests.mock_serve`, which honors `GATEWAY_FAULT`), which shows an injected 503, the fallback, two attempts and the priced request in the console. It is a canned upstream, not KodikRouter.
+
+## Submission status
+
+| Item | Status |
+| --- | --- |
+| Whole-repository audit | not run |
+| Live KodikRouter check | not run |
+| CI | not checked (the workflow has not been run from here) |
+| `docs-check --strict` | passes locally (see the progress tracker for the last run) |
 
 ## AI use
 
