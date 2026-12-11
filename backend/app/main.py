@@ -13,6 +13,7 @@ from app.chat.routes import router as chat_router
 from app.config import Settings, load_serve_settings
 from app.db import make_engine
 from app.errors import error_response, install_error_handlers
+from app.keys.routes import router as keys_router
 from app.providers.kodikrouter import KodikRouter
 from app.usage.ledger import record_rejection
 
@@ -50,6 +51,7 @@ def create_app(
     app = FastAPI(title="LLM Gateway", lifespan=lifespan)
     install_error_handlers(app)
     app.include_router(chat_router)
+    app.include_router(keys_router)
 
     @app.middleware("http")
     async def request_id(

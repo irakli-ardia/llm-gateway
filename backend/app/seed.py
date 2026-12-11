@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.config import ENV_FILE, db_path, load_env
 from app.db import make_engine
-from app.keys.auth import new_key
+from app.keys.manage import create_key
 from app.keys.models import GatewayKey
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
@@ -48,11 +48,11 @@ def seed(env_file: Path = ENV_FILE) -> None:
     secret = None
     engine = make_engine(path)
     try:
-        with Session(engine) as session, session.begin():
+        with Session(engine) as session:
             demo = select(GatewayKey).where(GatewayKey.name == DEMO_KEY_NAME)
-            if session.scalars(demo).first() is None:
-                secret, prefix, digest = new_key()
-                session.add(GatewayKey(name=DEMO_KEY_NAME, prefix=prefix, key_hash=digest))
+            exists = session.scalars(demo).first() is not None
+        if not exists:
+            _, secret = create_key(engine, DEMO_KEY_NAME)
     finally:
         engine.dispose()
     if secret:  # printed only after the commit, so a shown key is always a stored one

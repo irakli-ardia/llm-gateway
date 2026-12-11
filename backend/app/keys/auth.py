@@ -35,3 +35,13 @@ def require_gateway_key(request: Request) -> int:
         key.last_used_at = utcnow()
         request.state.key_id = key.id  # a rejected ledger row (e.g. 400) still names the key
         return key.id
+
+
+def require_admin(request: Request) -> None:
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    expected: str = request.app.state.settings.admin_token
+    # Constant-time comparison, so response timing does not reveal how much of the token matched.
+    if scheme.lower() != "bearer" or not secrets.compare_digest(
+        token.strip().encode(), expected.encode()
+    ):
+        raise GatewayError(401, "invalid_admin_token", "Missing or invalid admin token.")
