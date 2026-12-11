@@ -8,12 +8,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from app.chat import router as chat_router
+from app.chat.cache import cache_for, cache_key, cacheable, hit_attempt
 from app.chat.catalog import Catalog
 from app.chat.schemas import ChatRequest
 from app.chat.stream import Relay, RelayResponse
 from app.keys.auth import require_gateway_key
 from app.keys.manage import enforce_limits, release_unused
-from app.usage.ledger import start_request
+from app.usage.ledger import finish_request, start_request
 
 router = APIRouter(prefix="/v1")
 
@@ -85,13 +86,30 @@ async def chat_completions(
             except BaseException:  # the response never ran, so nothing else will close the relay
                 await relay.close("cancelled")
                 raise
+        cache = cache_for(request.app)
+        ckey = cache_key(key_id, body) if cacheable(body) else None
+        if ckey is not None and (entry := cache.get(ckey)) is not None:
+            await run_in_threadpool(
+                lambda: finish_request(
+                    call.engine,
+                    call.request_id,
+                    outcome="success",
+                    http_status=200,
+                    latency_ms=round((time.monotonic() - call.started) * 1000),
+                    deployment_id=entry.deployment.id,
+                    final_attempt=hit_attempt(call.request_id, entry.deployment, catalog.currency),
+                )
+            )
+            response.headers["X-Gateway-Deployment"] = entry.deployment.id
+            response.headers["X-Gateway-Cache"] = "hit"
+            return entry.body
         deployment, completion = await chat_router.complete(body, catalog, providers, call)
     finally:
         if not handed_off:
             await _settle(release)  # the router has finalized the row (or the call never started)
     response.headers["X-Gateway-Deployment"] = deployment.id
     # Rebuilt from the validated model: the alias replaces the upstream model, extras are dropped.
-    return {
+    result = {
         "id": completion.id,
         "object": completion.object,
         "created": completion.created,
@@ -99,3 +117,6 @@ async def chat_completions(
         "choices": [choice.model_dump() for choice in completion.choices],
         "usage": completion.usage.model_dump() if completion.usage else None,
     }
+    if ckey is not None:
+        cache.put(ckey, deployment, result)
+    return result
