@@ -1,4 +1,4 @@
-.PHONY: install dev start docker-start lint typecheck test check
+.PHONY: install dev start docker-start lint typecheck test check price-sync
 
 BIOME = frontend/node_modules/.bin/biome
 
@@ -34,6 +34,10 @@ typecheck:
 test:
 	cd backend && uv run pytest
 	cd frontend && npm test
+
+# Previews upstream price changes; APPLY=1 writes them to backend/catalog.json.
+price-sync:
+	cd backend && uv run python -m app.pricing.sync $(if $(APPLY),--apply)
 
 check: lint typecheck test
 	cd frontend && npm run build
