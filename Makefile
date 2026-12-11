@@ -1,4 +1,4 @@
-.PHONY: install dev start docker-start lint typecheck test check price-sync
+.PHONY: install dev start docker-start lint typecheck test check price-sync loadtest
 
 BIOME = frontend/node_modules/.bin/biome
 
@@ -38,6 +38,10 @@ test:
 # Previews upstream price changes; APPLY=1 writes them to backend/catalog.json.
 price-sync:
 	cd backend && uv run python -m app.pricing.sync $(if $(APPLY),--apply)
+
+# Self-contained: builds its own mock-upstream gateway on 127.0.0.1 with a temporary database.
+loadtest:
+	cd backend && PYTHONPATH=. uv run --frozen --offline python ../scripts/loadtest.py --requests $(or $(N),200) --concurrency $(or $(C),10)
 
 check: lint typecheck test
 	cd frontend && npm run build
