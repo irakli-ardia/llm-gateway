@@ -9,7 +9,15 @@ import anyio
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from app.chat.router import Call, _classify, _finish, _ms, close_upstream
+from app.chat.router import (
+    Call,
+    _classify,
+    _finish,
+    _ms,
+    close_upstream,
+    estimate_usage,
+    prompt_estimate,
+)
 from app.chat.schemas import ChatRequest, Chunk, Usage
 from app.keys.models import utcnow
 from app.providers.base import UpstreamError
@@ -38,12 +46,14 @@ class Relay:
         self._include_usage = bool(request.stream_options and request.stream_options.include_usage)
         self._upstream, self._first = upstream, first
         self._usage: Usage | None = None
+        self._prompt_tokens, self._chars = prompt_estimate(request), 0  # a count, never the text
         self._closed = False
 
     def _relay(self, chunk: Chunk) -> bytes | None:
         """The chunk rebuilt for the caller; usage is always collected, sent only on request."""
         if chunk.usage is not None:
             self._usage = chunk.usage
+        self._chars += sum(len(c.delta.content or "") for c in chunk.choices)
         if not chunk.choices and not self._include_usage:
             return None
         body: dict[str, Any] = {
@@ -118,6 +128,8 @@ class Relay:
             if self._usage is not None:
                 attempt.input_tokens = self._usage.prompt_tokens
                 attempt.output_tokens = self._usage.completion_tokens
+            elif outcome == "success" or self._chars:  # a stream that failed with no text: none
+                estimate_usage(attempt, self._prompt_tokens, self._chars)
             await _finish(
                 self._call,
                 outcome=outcome,

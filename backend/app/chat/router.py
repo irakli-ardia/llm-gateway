@@ -20,6 +20,7 @@ from app.config import Fault
 from app.errors import GatewayError
 from app.keys.models import utcnow
 from app.providers.base import Provider, UpstreamError
+from app.usage.estimate import estimate_output_tokens, estimate_prompt_tokens
 from app.usage.ledger import finish_request, record_attempt
 from app.usage.models import DeploymentAttempt
 
@@ -86,6 +87,16 @@ def _attempt(
         latency_ms=_ms(began),
         injected=False,
     )
+
+
+def prompt_estimate(request: ChatRequest) -> int:
+    return estimate_prompt_tokens([m.content for m in request.messages])
+
+
+def estimate_usage(attempt: DeploymentAttempt, prompt_tokens: int, output_chars: int) -> None:
+    """Rough tokens for an attempt whose provider reported none; reported fields stay null."""
+    attempt.estimated_input_tokens = prompt_tokens
+    attempt.estimated_output_tokens = estimate_output_tokens(output_chars)
 
 
 async def _finish(
@@ -236,6 +247,9 @@ async def complete(
     if completion.usage is not None:
         attempt.input_tokens = completion.usage.prompt_tokens
         attempt.output_tokens = completion.usage.completion_tokens
+    else:
+        text = sum(len(c.message.content or "") for c in completion.choices)
+        estimate_usage(attempt, prompt_estimate(request), text)
     await _finish(
         call,
         outcome="success",
