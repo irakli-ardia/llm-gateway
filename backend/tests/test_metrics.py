@@ -53,3 +53,18 @@ def test_empty_ledger_is_valid_and_labels_carry_no_identity(client: TestClient, 
     labels = {part.split("=")[0] for line in text.splitlines() if "{" in line
               for part in line.split("{")[1].split("}")[0].split(",")}  # fmt: skip
     assert labels == {"outcome", "deployment"}
+
+
+def test_rejection_counters_are_exposed_by_fixed_code(client: TestClient, db: Path) -> None:
+    from app.db import make_engine
+    from app.usage.ledger import count_rejection
+
+    engine = make_engine(db)
+    for code in ["invalid_api_key"] * 3 + ["too_many_failed_attempts", "client-made-up"]:
+        count_rejection(engine, code)
+    engine.dispose()
+    lines = client.get("/metrics", headers=ADMIN).text.splitlines()
+    assert 'gateway_rejected_before_auth_total{error_code="invalid_api_key"} 3' in lines
+    assert 'gateway_rejected_before_auth_total{error_code="too_many_failed_attempts"} 1' in lines
+    assert 'gateway_rejected_before_auth_total{error_code="other"} 1' in lines
+    assert not [x for x in lines if "invalid_request_error" in x]  # zero counts are omitted

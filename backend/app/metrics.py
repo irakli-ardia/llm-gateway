@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.keys.auth import require_admin
-from app.usage.models import ChatRequest, DeploymentAttempt
+from app.usage.models import ChatRequest, DeploymentAttempt, RejectionCounter
 from app.usage.query import sum_costs
 
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -45,6 +45,14 @@ def metrics(request: Request) -> PlainTextResponse:
                 select(*keys, func.count(), func.sum(DeploymentAttempt.latency_ms)).group_by(*keys)
             )
         }
+        rejected = [
+            (f'error_code="{_label(code)}"', str(count))
+            for code, count in session.execute(
+                select(RejectionCounter.error_code, RejectionCounter.count)
+                .where(RejectionCounter.count > 0)
+                .order_by(RejectionCounter.error_code)
+            )
+        ]
         costs = sum_costs(session, select(*keys, DeploymentAttempt.cost))  # unknown is omitted
 
     def by_outcome(index: int) -> list[tuple[str, str]]:
@@ -66,6 +74,11 @@ def metrics(request: Request) -> PlainTextResponse:
         *_lines("gateway_attempts_total", "Deployment attempts.", by_attempt(0)),
         *_lines("gateway_attempt_latency_ms_total", "Summed attempt latency in ms.", by_attempt(1)),
         *_lines("gateway_cost_total", "Summed known cost in the catalog currency.", cost_samples),
+        *_lines(
+            "gateway_rejected_before_auth_total",
+            "Chat calls rejected before successful authentication.",
+            rejected,
+        ),
     ]
     return PlainTextResponse(
         "\n".join(lines) + "\n", media_type="text/plain; version=0.0.4; charset=utf-8"
