@@ -25,6 +25,8 @@ const TOTALS = {
   total_tokens: 10,
   cost: "0.0000001",
   currency: "USD",
+  estimated_requests: 0,
+  estimated_cost: null,
 };
 const ROW = {
   id: "r1",
@@ -40,6 +42,10 @@ const ROW = {
   output_tokens: null,
   cost: null,
   currency: "USD",
+  usage_estimated: false,
+  estimated_input_tokens: null,
+  estimated_output_tokens: null,
+  estimated_cost: null,
 };
 const FILTERS: Filters = {
   from: "2026-12-05",
@@ -69,6 +75,12 @@ describe("usage api", () => {
     );
     expect(() => parseRequests({ data: [{ ...ROW, cost: 1 }], next_before: null })).toThrow(/cost/);
     expect(() => parseRequests([])).toThrow();
+    expect(() => parseUsage({ aliases: [], totals: { ...TOTALS, estimated_cost: 1 } })).toThrow(
+      /estimated_cost/,
+    );
+    expect(() =>
+      parseRequests({ data: [{ ...ROW, usage_estimated: "yes" }], next_before: null }),
+    ).toThrow(/usage_estimated/);
   });
 
   it("encodes the cursor and filters in the query string", async () => {
@@ -115,5 +127,22 @@ describe("usage parts", () => {
     expect(screen.getByText("✗ error (upstream_unavailable)")).toBeTruthy();
     expect(screen.getByText("2026-12-10 23:59:59")).toBeTruthy();
     expect(screen.getByText("— / —")).toBeTruthy();
+  });
+
+  it("marks estimated usage as text and keeps it out of the reported cells", () => {
+    const row = {
+      ...ROW,
+      outcome: "cancelled",
+      usage_estimated: true,
+      estimated_input_tokens: 7,
+      estimated_output_tokens: 3,
+      estimated_cost: "0.0001",
+    };
+    render(<RequestsTable rows={parseRequests({ data: [row], next_before: null }).rows} />);
+
+    expect(screen.getByText("— / —")).toBeTruthy();
+    expect(
+      screen.getByText(/7 \/ 3 tokens, 0\.0001 USD \(estimated, not provider-reported\)/),
+    ).toBeTruthy();
   });
 });

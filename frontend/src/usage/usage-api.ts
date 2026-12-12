@@ -18,6 +18,8 @@ export type Totals = {
   totalTokens: number | null;
   cost: string | null;
   currency: string | null;
+  estimatedRequests: number;
+  estimatedCost: string | null;
 };
 
 export type Day = { date: string; requests: number };
@@ -52,6 +54,10 @@ export type RequestRow = {
   outputTokens: number | null;
   cost: string | null;
   currency: string | null;
+  usageEstimated: boolean;
+  estimatedInputTokens: number | null;
+  estimatedOutputTokens: number | null;
+  estimatedCost: string | null;
 };
 
 export type RequestPage = { rows: RequestRow[]; nextBefore: string | null };
@@ -59,6 +65,7 @@ export type RequestPage = { rows: RequestRow[]; nextBefore: string | null };
 type Guard<T> = (value: unknown) => value is T;
 const isText: Guard<string> = (v) => typeof v === "string";
 const isNumber: Guard<number> = (v) => typeof v === "number";
+const isFlag: Guard<boolean> = (v) => typeof v === "boolean";
 const orNull =
   <T>(is: Guard<T>): Guard<T | null> =>
   (v): v is T | null =>
@@ -98,6 +105,8 @@ function parseTotals(value: unknown): Totals {
     totalTokens: field(t, "total_tokens", orNull(isNumber)),
     cost: field(t, "cost", orNull(isText)),
     currency: field(t, "currency", orNull(isText)),
+    estimatedRequests: field(t, "estimated_requests", isNumber),
+    estimatedCost: field(t, "estimated_cost", orNull(isText)),
   };
 }
 
@@ -161,6 +170,10 @@ export function parseRequests(body: unknown): RequestPage {
         outputTokens: field(r, "output_tokens", orNull(isNumber)),
         cost: field(r, "cost", orNull(isText)),
         currency: field(r, "currency", orNull(isText)),
+        usageEstimated: field(r, "usage_estimated", isFlag),
+        estimatedInputTokens: field(r, "estimated_input_tokens", orNull(isNumber)),
+        estimatedOutputTokens: field(r, "estimated_output_tokens", orNull(isNumber)),
+        estimatedCost: field(r, "estimated_cost", orNull(isText)),
       };
     }),
     nextBefore: field(b, "next_before", orNull(isText)),

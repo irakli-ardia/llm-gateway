@@ -26,6 +26,10 @@ type Detail = {
   outputTokens: number | null;
   cost: string | null;
   currency: string | null;
+  usageEstimated: boolean;
+  estimatedInputTokens: number | null;
+  estimatedOutputTokens: number | null;
+  estimatedCost: string | null;
   attempts: Attempt[];
 };
 
@@ -82,6 +86,10 @@ function parseDetail(row: unknown): Detail {
     outputTokens: field(row, "output_tokens", orNull(isNumber)),
     cost: field(row, "cost", orNull(isText)),
     currency: field(row, "currency", orNull(isText)),
+    usageEstimated: field(row, "usage_estimated", isFlag),
+    estimatedInputTokens: field(row, "estimated_input_tokens", orNull(isNumber)),
+    estimatedOutputTokens: field(row, "estimated_output_tokens", orNull(isNumber)),
+    estimatedCost: field(row, "estimated_cost", orNull(isText)),
     attempts: row.attempts.map(parseAttempt),
   };
 }
@@ -165,6 +173,18 @@ export function RequestDetail({ token, requestId, onUnauthorized }: Props) {
           </dd>
           <dt>Cost</dt>
           <dd>{cost}</dd>
+          {detail.usageEstimated && (
+            <>
+              <dt>Estimated usage</dt>
+              <dd>
+                {show(detail.estimatedInputTokens)} / {show(detail.estimatedOutputTokens)} tokens,{" "}
+                {detail.estimatedCost === null
+                  ? "unknown"
+                  : `${detail.estimatedCost} ${detail.currency ?? ""}`.trim()}{" "}
+                <em>estimated, not provider-reported</em>
+              </dd>
+            </>
+          )}
           <dt>Latency</dt>
           <dd>{detail.latencyMs === null ? "unknown" : `${detail.latencyMs} ms`}</dd>
         </dl>

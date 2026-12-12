@@ -13,6 +13,8 @@ const TOTALS = {
   total_tokens: 15,
   cost: "0.0000003",
   currency: "USD",
+  estimated_requests: 1,
+  estimated_cost: "0.0000009",
 };
 const USAGE = {
   aliases: ["smart-chat"],
@@ -34,6 +36,10 @@ const row = (id: string) => ({
   output_tokens: 2,
   cost: "0.0000001",
   currency: "USD",
+  usage_estimated: false,
+  estimated_input_tokens: null,
+  estimated_output_tokens: null,
+  estimated_cost: null,
 });
 const KEYS = { data: [{ id: 1, name: "ci" }] };
 
@@ -69,6 +75,8 @@ describe("usage screen", () => {
     expect(screen.getByRole("status").textContent).toContain("Loading");
     expect(await screen.findByText("0.0000003 USD")).toBeTruthy();
     expect(screen.getByText("50.0%")).toBeTruthy();
+    expect(screen.getByText("Estimated cost (not provider-reported)")).toBeTruthy();
+    expect(screen.getByText("0.0000009 USD")).toBeTruthy();
     expect(screen.getByRole("img", { name: "Requests per day" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });

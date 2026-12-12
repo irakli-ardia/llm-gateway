@@ -37,7 +37,16 @@ export function RequestsTable({ rows }: { rows: RequestRow[] }) {
             <td>
               {dash(r.inputTokens)} / {dash(r.outputTokens)}
             </td>
-            <td>{r.cost === null ? "—" : `${r.cost} ${r.currency ?? ""}`.trim()}</td>
+            <td>
+              {r.cost === null ? "—" : `${r.cost} ${r.currency ?? ""}`.trim()}
+              {r.usageEstimated && (
+                <small style={{ display: "block" }}>
+                  {dash(r.estimatedInputTokens)} / {dash(r.estimatedOutputTokens)} tokens,{" "}
+                  {r.estimatedCost === null ? "—" : `${r.estimatedCost} ${r.currency ?? ""}`.trim()}{" "}
+                  (estimated, not provider-reported)
+                </small>
+              )}
+            </td>
           </tr>
         ))}
       </tbody>

@@ -41,6 +41,10 @@ const DETAIL = {
   output_tokens: 15,
   cost: "0.0000108",
   currency: "USD",
+  usage_estimated: false,
+  estimated_input_tokens: null,
+  estimated_output_tokens: null,
+  estimated_cost: null,
   attempts: [ATTEMPT],
 };
 
@@ -167,5 +171,30 @@ describe("request detail panel", () => {
 
     expect(await screen.findByText("usage not reported")).toBeTruthy();
     expect(screen.getByText("unknown", { selector: "dd" })).toBeTruthy();
+  });
+
+  it("shows an estimate as text apart from the reported values", async () => {
+    const none = { input_tokens: null, output_tokens: null, cost: null };
+    showDetail({
+      ...DETAIL,
+      ...none,
+      outcome: "cancelled",
+      usage_complete: false,
+      usage_estimated: true,
+      estimated_input_tokens: 7,
+      estimated_output_tokens: 3,
+      estimated_cost: "0.0001",
+      attempts: [{ ...ATTEMPT, ...none }],
+    });
+
+    expect(await screen.findByText("estimated, not provider-reported")).toBeTruthy();
+    expect(screen.getByText("7 / 3 tokens, 0.0001 USD")).toBeTruthy();
+    expect(screen.getByText("unknown", { selector: "dd" })).toBeTruthy();
+  });
+
+  it("rejects a malformed estimate field", async () => {
+    showDetail({ ...DETAIL, estimated_cost: 5 });
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
   });
 });

@@ -66,6 +66,12 @@ function Tiles({ totals }: { totals: Totals }) {
     ["Output tokens", num(totals.outputTokens)],
     ["Total tokens", num(totals.totalTokens)],
     ["Cost", cost],
+    [
+      "Estimated cost (not provider-reported)",
+      totals.estimatedCost === null
+        ? "—"
+        : `${totals.estimatedCost} ${totals.currency ?? ""}`.trim(),
+    ],
   ];
   return (
     <dl className="tiles">
