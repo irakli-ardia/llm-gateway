@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeysScreen } from "../src/keys/keys-screen";
 
 const fetchMock = vi.fn<typeof fetch>();
+const unauthorized = vi.fn();
 const SECRET = "gw_secret_value_123";
 const KEY = {
   id: 7,
@@ -25,7 +26,7 @@ function serve(...bodies: unknown[]) {
     fetchMock.mockResolvedValueOnce(Response.json(body));
   }
   vi.stubGlobal("fetch", fetchMock);
-  render(<KeysScreen token="adm" onUnauthorized={vi.fn()} />);
+  return render(<KeysScreen token="adm" active onUnauthorized={unauthorized} />);
 }
 
 describe("keys screen", () => {
@@ -105,5 +106,33 @@ describe("keys screen", () => {
       headers: { Authorization: "Bearer adm", "Content-Type": "application/json" },
       body: '{"name":"ci","rate_limit_per_minute":30,"budget":"1.50"}',
     });
+  });
+
+  it("shows a held amount as text and omits it when nothing is held", async () => {
+    serve({
+      data: [
+        { ...KEY, held_amount: "0.0042" },
+        { ...KEY, id: 8, name: "idle", held_amount: "0" },
+      ],
+    });
+
+    expect(await screen.findByText("held (unreconciled) 0.0042")).toBeTruthy();
+    expect(screen.getAllByText(/held \(unreconciled\)/)).toHaveLength(1);
+  });
+
+  it("reloads when the tab becomes visible and keeps a fresh secret", async () => {
+    const used = { ...KEY, last_used_at: "2026-12-11T11:00:00Z" };
+    const view = serve({ data: [] }, { ...KEY, secret: SECRET }, { data: [KEY] }, { data: [used] });
+
+    fireEvent.change(await screen.findByLabelText("Key name"), { target: { value: "ci" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create key" }));
+    expect(await screen.findByText("Never used")).toBeTruthy();
+
+    view.rerender(<KeysScreen token="adm" active={false} onUnauthorized={unauthorized} />);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    view.rerender(<KeysScreen token="adm" active onUnauthorized={unauthorized} />);
+
+    expect(await screen.findByText("2026-12-11 11:00:00 UTC")).toBeTruthy();
+    expect(screen.getAllByText(SECRET)).toHaveLength(1);
   });
 });

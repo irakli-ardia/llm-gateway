@@ -43,7 +43,7 @@ export function App() {
           </nav>
           {/* Both stay mounted so the Playground keeps its key and output across tab switches. */}
           <div hidden={tab !== "Keys"}>
-            <KeysScreen token={token} onUnauthorized={signOut} />
+            <KeysScreen token={token} active={tab === "Keys"} onUnauthorized={signOut} />
           </div>
           <div hidden={tab !== "Playground"}>
             <PlaygroundScreen token={token} onUnauthorized={signOut} />

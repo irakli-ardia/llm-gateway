@@ -10,9 +10,11 @@ type Key = {
   revokedAt: string | null;
   rateLimit: number | null;
   budget: string | null;
+  held: string | null;
 };
 
-type Props = { token: string; onUnauthorized: () => void };
+// `active` is false while the console shows another tab; becoming true reloads the list.
+type Props = { token: string; active: boolean; onUnauthorized: () => void };
 
 const nullableString = (value: unknown) => typeof value === "string" || value === null;
 
@@ -37,6 +39,10 @@ function parseKey(value: unknown): Key {
     revokedAt: typeof value.revoked_at === "string" ? value.revoked_at : null,
     rateLimit: typeof value.rate_limit_per_minute === "number" ? value.rate_limit_per_minute : null,
     budget: typeof value.budget === "string" ? value.budget : null,
+    held:
+      typeof value.held_amount === "string" && Number(value.held_amount) > 0
+        ? value.held_amount
+        : null,
   };
 }
 
@@ -48,7 +54,7 @@ const limits = (key: Key) =>
     .filter(Boolean)
     .join(", ") || "None";
 
-export function KeysScreen({ token, onUnauthorized }: Props) {
+export function KeysScreen({ token, active, onUnauthorized }: Props) {
   const [keys, setKeys] = useState<Key[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -87,8 +93,10 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
   }, [token, fail]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (active) {
+      void load();
+    }
+  }, [active, load]);
 
   useEffect(() => {
     if (confirming !== null) {
@@ -236,7 +244,10 @@ export function KeysScreen({ token, onUnauthorized }: Props) {
                 </td>
                 <td>{utc(key.createdAt)}</td>
                 <td>{key.lastUsedAt ? utc(key.lastUsedAt) : "Never used"}</td>
-                <td>{limits(key)}</td>
+                <td>
+                  {limits(key)}
+                  {key.held !== null && <div>held (unreconciled) {key.held}</div>}
+                </td>
                 <td>{key.revokedAt ? `Revoked ${utc(key.revokedAt)}` : "Active"}</td>
                 <td>{action(key)}</td>
               </tr>
