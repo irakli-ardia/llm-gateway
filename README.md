@@ -139,7 +139,7 @@ The request row is `success` with HTTP 200; attempt 1 is the injected 503 (`inje
 
 - **Keys**: paste `GATEWAY_ADMIN_TOKEN` at the gate. Create a key (the `gw_…` secret is shown once, with Copy and Dismiss), list keys (revoked ones included) and revoke after an inline confirmation. Revocation applies on the key's next call.
 - **Playground**: paste a gateway key (kept in the screen's state only), load the models, send a streamed or non-streamed chat call. Deltas appear as they arrive. **Stop** aborts the fetch, which exercises the cancellation path: the text received so far is kept, and the request is recorded as `cancelled`. After the call, the panel shows the recorded provider, deployment, tokens, cost, latency and attempts for that `X-Request-ID`. Finalization after Stop is asynchronous, so the panel may say "not finished yet" until you press Refresh. A Stop before the response headers arrive shows no detail. A usage label tells apart complete usage, partial usage and usage not reported.
-- **Usage**: filters (UTC start and end dates, both included; default is today and the previous six days; at most 366 days), key, model and group by day, model or key. It shows total tiles (requests, in-flight, incomplete usage, tokens, cost), a daily-requests chart with a data-table alternative, a group table when grouped by model or key, per-provider error rates (failed attempts over failed plus successful; cancelled attempts are excluded) and the recent requests with Load more. Loading, empty, error (with Retry) and success states are shown. A cost with no known usage shows as unknown, never zero.
+- **Usage**: filters (UTC start and end dates, both included; default is today and the previous six days; at most 366 days), key, model and group by day, model or key. It shows total tiles (requests, in-flight, incomplete usage, tokens, cost), a daily-requests chart with a data-table alternative, a group table when grouped by model (the 50 busiest aliases, then an "Other (M models)" row) or key, per-provider error rates (failed attempts over failed plus successful; cancelled attempts are excluded) and the recent requests with Load more. Loading, empty, error (with Retry) and success states are shown. A cost with no known usage shows as unknown, never zero.
 
 Credentials: the admin token lives in React memory only, so a reload asks for it again, and any admin 401 returns to the gate. A gateway key is never accepted on `/admin/*`, and the admin token is never accepted on `/v1/*`. Neither, nor any prompt or output, is logged.
 
@@ -150,7 +150,7 @@ Admin API (all need `Authorization: Bearer $GATEWAY_ADMIN_TOKEN`; errors use the
 | `POST /admin/keys` `{"name": "…"}` | 201 with the key and its `secret` (returned only here) |
 | `GET /admin/keys` | `{"data": [...]}`, newest first, never the secret or digest |
 | `DELETE /admin/keys/{id}` | 200 with the key; revoking twice leaves the row unchanged; unknown ID 404 `key_not_found` |
-| `GET /admin/usage?from&to&key_id&model&group_by` | totals, zero-filled daily `series`, `groups` (only for `group_by=model\|key`), `providers` error rates and the catalog `aliases`; dates are `YYYY-MM-DD` UTC and both ends are inclusive; invalid input is rejected with the error envelope |
+| `GET /admin/usage?from&to&key_id&model&group_by` | totals, zero-filled daily `series`, `groups` (only for `group_by=model\|key`; at most 50 model groups by requests descending then alias, the rest summed in a separate `other` object, `null` when nothing overflowed), `providers` error rates and the catalog `aliases`; dates are `YYYY-MM-DD` UTC and both ends are inclusive; invalid input is rejected with the error envelope |
 | `GET /admin/requests?from&to&key_id&model&status&limit&before` | `{"data": [...], "next_before"}`, newest first; `status` is `success`, `error`, `cancelled`, `rejected` or `in_flight`; `limit` 1 to 100 (default 50); pass `next_before` back as `before` for the next page (`null` on the last) |
 | `GET /admin/requests/{id}` | one request, its attempts and the totals over attempts with known usage (`null` if none); unknown ID 404 `request_not_found`; an in-flight row has `outcome: null` |
 
@@ -193,17 +193,17 @@ Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never 
 | Cancellation (client Stop) | implemented |
 | Request-ID access log | implemented |
 | CI (lint, types, tests, frontend build) | implemented |
-| Price sync | deferred |
-| Circuit breaker | deferred |
-| Per-key rate limits and budgets | deferred |
-| Routing strategies | deferred |
-| Caching | deferred |
-| Token estimation | deferred |
-| Tool calling | deferred |
-| Second provider | deferred |
-| Prometheus metrics and load testing | deferred |
+| Price sync | implemented (the catalog source cannot sync the shipped catalog; see `docs/price-sync-endpoint.md`) |
+| Circuit breaker | implemented |
+| Per-key rate limits and budgets | implemented |
+| Routing strategies | implemented |
+| Caching | implemented |
+| Token estimation | implemented (a heuristic with a measured error, not a bound) |
+| Tool calling | implemented |
+| Second provider | implemented |
+| Prometheus metrics and load testing | implemented |
 
-Deferred means not started; there is no partial work.
+Each implemented extra has backend tests under `backend/tests` that mock provider traffic at the HTTP transport; none was checked against a live provider. `docs/m5-fixes.md` records evidence for four of them (token estimation, circuit breaker and health, price sync, cancellation). The others (routing strategies, caching, tool calling, metrics and load testing) are covered only by those tests. The second provider has mocked integration coverage (`test_provider_openai_compat.py`: requests through the gateway reach a mocked OpenAI-compatible endpoint, streaming included, and the attempt records that provider); live verification is unavailable.
 
 ## Known limitations
 
@@ -221,7 +221,7 @@ The evidence is automated and mocked: the SDK test (`backend/tests/test_sdk.py`)
 
 | Item | Status |
 | --- | --- |
-| Whole-repository audit | run, verdict Partial (not Complete): 0 Critical, High or Medium findings and 10 Low (1 confirmed, 9 suspected), none fixed; 44 of 44 units inspected; 35 of 136 items independently reviewed, 101 unreviewed (tests and trivial files excluded by approval, lockfiles as boundary); independence attested, not cryptographically proven |
+| Whole-repository audit | Historical `m5-complete` audit: verdict Partial (not Complete), 3 Medium and 20 Low findings, independence unproven; the fixes and open items are in [`docs/m5-fixes.md`](docs/m5-fixes.md). The review of those fixes is separate: its second final review (`m5-finish-fixes`) ended `FindingsRemaining`, and no finding is waived |
 | Live KodikRouter check | waived by the owner (no spending limit approved); not run, so the result is not fully verified |
 | CI | not confirmed for the current commit; the last result read with `gh` was for an earlier commit, and a final read is planned after the last code commit |
 | `docs-check --strict` | passes locally (see the progress tracker for the last run) |

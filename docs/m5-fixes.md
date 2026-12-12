@@ -23,7 +23,7 @@ Record of the fixes made after the `m5-complete` audit (verdict `Partial`: 3 Med
 | f17 | Fixed. Deployment health API and console. | `test_health.py::test_lists_every_deployment_with_state`, `deployment-health.test.tsx` |
 | f18 | Fixed as a second source. `/v1/models` stays the default. | `test_price_sync.py::test_catalog_items_shape_syncs_and_a_partial_page_refuses`, `::test_catalog_flag_sends_no_credentials_and_a_missing_model_writes_nothing`; `docs/price-sync-endpoint.md` |
 | f19 | Fixed. The playground sends an optional `max_tokens`, so a capped key succeeds. | `playground-screen.test.tsx` "sends max tokens only when filled, so a capped key succeeds" |
-| f20 | Read memory and response size are bounded. Disk growth is open. | `test_bounded_reads.py::test_peak_rows_are_the_same_at_both_sizes`, `::test_a_range_over_the_cap_is_rejected` |
+| f20 | Partly fixed. Model groups and the cells held are capped; response bytes are not capped and disk growth is open (see "Bounded reads"). | `test_bounded_reads.py` (group cap, `other` overflow, cell counts at two sizes), `::test_a_range_over_the_cap_is_rejected` |
 
 ## New behaviour
 
@@ -32,7 +32,10 @@ Record of the fixes made after the `m5-complete` audit (verdict `Partial`: 3 Med
 - **Explicit hold release** (`GET /admin/keys/{id}/holds`, `POST /admin/keys/{id}/holds/release`, migration 0005): admin token, explicit hold ids, acknowledge flag and reason; audited; frees exactly that amount once; the attempt cost stays null, so usage still reports unknown. Nothing releases a hold by age. Tests: `test_holds.py::test_release_needs_the_admin_token_and_an_explicit_request`, `::test_release_refuses_another_keys_hold_unknown_ids_and_repeats`, `::test_two_concurrent_releases_free_the_hold_once`, `::test_settling_after_a_release_cannot_free_it_twice`, `::test_nothing_releases_a_hold_by_age`, `::test_migration_adds_and_removes_the_hold_columns`.
 - **Throttle semantics (D1).** Invalid credentials are throttled per address (429 with `Retry-After` on the sixth failure in the window); valid credentials are neither refused nor counted. Accepted risk, graded Medium: a locked address can keep guessing and a correct guess succeeds, so gateway keys and the admin token must stay high-entropy. `X-Forwarded-For` is ignored (`test_auth.py::test_forwarded_for_is_ignored`).
 - **Fallback list (D3).** Fallback happens only on timeout, 429, 502, 503 and 504, matching `AGENTS.md`. A connection failure that is none of these returns the 502 `upstream_unavailable` envelope without contacting a second deployment, for streaming and non-streaming. `test_routing.py::test_eligible_failure_falls_back` and `::test_ineligible_failure_does_not_fall_back` cover the list.
-- **Bounded reads (D2).** Rejection rows are still stored, nothing is deleted or sampled. Counts and tokens come from SQL; costs are summed with `Decimal` over streamed rows with no SQL `SUM` or `CAST` on a money column (`test_bounded_reads.py::test_cost_sum_is_exact_and_no_sql_sum_touches_money`). Lists are limited and a date range over the cap is a 400.
+- **Bounded reads (D2).** Rejection rows are still stored, nothing is deleted or sampled. Counts and tokens come from SQL; costs are summed with `Decimal` over streamed rows with no SQL `SUM` or `CAST` on a money column (`test_bounded_reads.py::test_cost_sum_is_exact_and_no_sql_sum_touches_money`). A date range over the cap (366 days) is a 400, and request lists are limited.
+  - **Capped:** `group_by=model` returns at most 50 groups (request count descending, alias ascending) plus a separate top-level `other` (`group_count`, `totals`, `series`), or `null` when nothing overflowed. The cells held are at most 52 × D (50 groups + overall + overflow, D at most 366 day buckets), independent of how many distinct aliases exist. Aliases are never truncated or merged.
+  - **Not capped:** response bytes. The 50 returned aliases are client-supplied strings with no length limit found, so response size grows with alias length.
+  - **Open:** disk growth. `group_by=key` is unchanged; it is bounded by the number of admin-created keys.
 
 ## Extras evidence
 
