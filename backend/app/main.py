@@ -13,6 +13,7 @@ from starlette.routing import Match
 from starlette.types import Receive, Scope, Send
 
 from app.chat.catalog import load_catalog
+from app.chat.health import router as health_router
 from app.chat.routes import router as chat_router
 from app.config import ROOT, Settings, load_serve_settings
 from app.db import make_engine
@@ -97,6 +98,7 @@ def create_app(
     app = FastAPI(title="LLM Gateway", lifespan=lifespan)
     install_error_handlers(app)
     app.include_router(chat_router)
+    app.include_router(health_router)
     app.include_router(keys_router)
     app.include_router(usage_router)
     app.include_router(metrics_router)

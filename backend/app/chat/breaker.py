@@ -38,6 +38,20 @@ class Breaker:
         state.opened_at = self._clock()  # half-open: one probe now, others wait a new cooldown
         return True
 
+    def status(self, deployment_id: str) -> tuple[str, int, float | None]:
+        """(state, consecutive failures, seconds until the probe) without changing anything."""
+        state = self._states.get(deployment_id)
+        if state is None:
+            return "closed", 0, None
+        if state.opened_at is None:
+            return "closed", state.failures, None
+        remaining = self._cooldown - (self._clock() - state.opened_at)
+        return (
+            ("open", state.failures, remaining)
+            if remaining > 0
+            else ("probe_due", state.failures, None)
+        )
+
     def success(self, deployment_id: str) -> None:
         self._states.pop(deployment_id, None)
 
