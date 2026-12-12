@@ -170,3 +170,54 @@ def test_failed_result_validation_refuses_and_writes_nothing(
         sync(path, listing(), apply=True)
     assert calls == 2
     assert path.read_bytes() == before
+
+
+def test_catalog_items_shape_syncs_and_a_partial_page_refuses(path: Path) -> None:
+    """The catalog lists rows under "items", paged: a model absent from the page refuses."""
+    page = parse_listing(json.dumps({"items": [ENTRY], "total": 845}).encode())
+    assert len(sync(path, page, apply=False)) == 2
+    before = path.read_bytes()
+    with pytest.raises(SyncRefused, match="not listed"):
+        sync(path, {"items": [ENTRY | {"id": "up/other"}], "total": 845}, apply=True)
+    assert path.read_bytes() == before
+
+
+def _run_main(monkeypatch: pytest.MonkeyPatch, path: Path, argv: list[str]) -> dict[str, Any]:
+    """Run main() against a stub transport that records the request and answers with a page."""
+    import httpx
+
+    from app.pricing import sync as sync_module
+
+    seen: dict[str, Any] = {}
+
+    def fake_get(url: str, headers: dict[str, str], timeout: float) -> httpx.Response:
+        seen.update(url=url, headers=headers)
+        body = {"items": [ENTRY | {"id": "up/other"}]} if "catalog" in url else {"data": [ENTRY]}
+        return httpx.Response(200, json=body, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(sync_module, "CATALOG_FILE", path)
+    monkeypatch.setattr("sys.argv", ["sync", *argv])
+    monkeypatch.setenv("KODIKROUTER_API_KEY", "secret-key")
+    seen["rc"] = sync_module.main()
+    return seen
+
+
+def test_catalog_flag_sends_no_credentials_and_a_missing_model_writes_nothing(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = path.read_bytes()
+    seen = _run_main(monkeypatch, path, ["--catalog", "--apply"])
+    assert seen["url"].endswith("/v1/catalog/models")
+    assert seen["headers"] == {}
+    assert seen["rc"] == 1
+    assert path.read_bytes() == before
+
+
+def test_default_source_is_v1_models_with_the_bearer_key(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _run_main(monkeypatch, path, ["--apply"])
+    assert seen["url"].endswith("/v1/models")
+    assert seen["headers"] == {"Authorization": "Bearer secret-key"}
+    assert seen["rc"] == 0

@@ -14,6 +14,8 @@ import httpx
 from app.chat.catalog import CATALOG_FILE, Catalog
 
 MODELS_URL = "https://api.kodikrouter.ru/v1/models"
+# Second source: unauthenticated, rows under "items" (not "data"), paged.
+CATALOG_URL = "https://api.kodikrouter.ru/v1/catalog/models"
 
 
 class SyncRefused(Exception):
@@ -62,9 +64,11 @@ def sync(catalog_path: Path, listing: object, *, apply: bool) -> list[str]:
     """Return one line per changed price; with apply, write them. Refusals write nothing."""
     raw = json.loads(catalog_path.read_bytes())
     catalog = Catalog.model_validate(raw)
-    data = listing.get("data") if isinstance(listing, dict) else None
+    data = None
+    if isinstance(listing, dict):
+        data = listing.get("data") if "data" in listing else listing.get("items")
     if not isinstance(data, list):
-        raise SyncRefused("upstream list has no data array")
+        raise SyncRefused("upstream list has no data or items array")
     entries = [e for e in data if isinstance(e, dict)]
     by_id = {e.get("id"): e for e in entries}
     if len(by_id) != len(entries):
@@ -103,8 +107,11 @@ def sync(catalog_path: Path, listing: object, *, apply: bool) -> list[str]:
 def main() -> int:
     apply = "--apply" in sys.argv[1:]
     key = os.environ.get("KODIKROUTER_API_KEY", "")
+    url, headers = MODELS_URL, {"Authorization": f"Bearer {key}"}
+    if "--catalog" in sys.argv[1:]:
+        url, headers = CATALOG_URL, {}
     try:
-        response = httpx.get(MODELS_URL, headers={"Authorization": f"Bearer {key}"}, timeout=30)
+        response = httpx.get(url, headers=headers, timeout=30)
         response.raise_for_status()
         changes = sync(CATALOG_FILE, parse_listing(response.content), apply=apply)
     except (SyncRefused, httpx.HTTPError, ValueError) as exc:
