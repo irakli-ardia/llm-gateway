@@ -3,17 +3,14 @@
 Labels are the outcome and the catalog deployment id only: never a key, prompt or output.
 """
 
-from collections import defaultdict
-from decimal import Decimal
-
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.keys.auth import require_admin
-from app.usage.detail import _known_sum
 from app.usage.models import ChatRequest, DeploymentAttempt
+from app.usage.query import sum_costs
 
 router = APIRouter(dependencies=[Depends(require_admin)])
 
@@ -32,28 +29,23 @@ def _lines(name: str, help_text: str, samples: list[tuple[str, str]]) -> list[st
 
 @router.get("/metrics")
 def metrics(request: Request) -> PlainTextResponse:
-    requests: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # outcome -> [count, latency ms]
-    attempts: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
-    costs: dict[tuple[str, str], list[Decimal | None]] = defaultdict(list)
     with Session(request.app.state.engine) as session:
-        for outcome, latency in session.execute(
-            select(ChatRequest.outcome, ChatRequest.latency_ms)
-        ):
-            if outcome is None:  # in flight
-                continue
-            requests[outcome][0] += 1
-            requests[outcome][1] += latency or 0
-        for deployment, outcome, latency, cost in session.execute(
-            select(
-                DeploymentAttempt.deployment_id,
-                DeploymentAttempt.outcome,
-                DeploymentAttempt.latency_ms,
-                DeploymentAttempt.cost,
+        requests: dict[str, list[int]] = {
+            str(outcome): [count, latency or 0]
+            for outcome, count, latency in session.execute(
+                select(ChatRequest.outcome, func.count(), func.sum(ChatRequest.latency_ms))
+                .where(ChatRequest.outcome.is_not(None))  # in flight is not counted
+                .group_by(ChatRequest.outcome)
             )
-        ):
-            attempts[deployment, outcome][0] += 1
-            attempts[deployment, outcome][1] += latency
-            costs[deployment, outcome].append(cost)
+        }
+        keys = (DeploymentAttempt.deployment_id, DeploymentAttempt.outcome)
+        attempts: dict[tuple[str, str], list[int]] = {
+            (deployment, outcome): [count, latency or 0]
+            for deployment, outcome, count, latency in session.execute(
+                select(*keys, func.count(), func.sum(DeploymentAttempt.latency_ms)).group_by(*keys)
+            )
+        }
+        costs = sum_costs(session, select(*keys, DeploymentAttempt.cost))  # unknown is omitted
 
     def by_outcome(index: int) -> list[tuple[str, str]]:
         return [(f'outcome="{_label(o)}"', str(v[index])) for o, v in sorted(requests.items())]
@@ -64,12 +56,10 @@ def metrics(request: Request) -> PlainTextResponse:
             for (d, o), v in sorted(attempts.items())
         ]
 
-    cost_samples = []
-    for (deployment, outcome), values in sorted(costs.items()):
-        total = _known_sum(values)  # unknown cost is omitted, never reported as 0
-        if total is not None:
-            labels = f'deployment="{_label(deployment)}",outcome="{_label(outcome)}"'
-            cost_samples.append((labels, format(total, "f")))
+    cost_samples = [
+        (f'deployment="{_label(d)}",outcome="{_label(o)}"', format(total, "f"))
+        for (d, o), total in sorted(costs.items())
+    ]
     lines = [
         *_lines("gateway_requests_total", "Finished chat requests.", by_outcome(0)),
         *_lines("gateway_request_latency_ms_total", "Summed request latency in ms.", by_outcome(1)),

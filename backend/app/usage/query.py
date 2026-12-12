@@ -2,17 +2,20 @@
 
 import re
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, localcontext
 from typing import Any
 
-from sqlalchemy import ColumnElement, Engine, and_, or_, select
+from sqlalchemy import ColumnElement, Engine, Select, and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.db import iso_utc
 from app.errors import GatewayError
+from app.usage.cost import EXACT
 from app.usage.detail import _known_sum
 from app.usage.models import ChatRequest, DeploymentAttempt
 
 MAX_DAYS = 366
+CHUNK = 500  # rows fetched at once when a read streams the ledger
 STATUSES = ("success", "error", "cancelled", "rejected", "in_flight")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CURSOR = re.compile(r"(?P<at>\d{4}-\d{2}-\d{2}T[0-9:.]+)Z\|(?P<id>[A-Za-z0-9_-]{1,64})")
@@ -60,6 +63,21 @@ def population(
     if model is not None:
         where.append(ChatRequest.alias == model)
     return where
+
+
+def sum_costs(session: Session, stmt: Select[*tuple[Any, ...]]) -> dict[tuple[Any, ...], Decimal]:
+    """Exact per-key cost sums from (key..., cost) rows, streamed CHUNK at a time.
+
+    Money is summed here, never in SQL (the column is TEXT). A key with no known cost is absent:
+    unknown never becomes zero.
+    """
+    totals: dict[tuple[Any, ...], Decimal] = {}
+    stmt = stmt.where(DeploymentAttempt.cost.is_not(None)).execution_options(yield_per=CHUNK)
+    with localcontext(EXACT):
+        for *key, cost in session.execute(stmt):
+            k = tuple(key)
+            totals[k] = totals[k] + cost if k in totals else cost
+    return totals
 
 
 def _cursor(before: str) -> tuple[datetime, str]:
