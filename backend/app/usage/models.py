@@ -80,3 +80,13 @@ class DeploymentAttempt(Base):
     estimated_input_tokens: Mapped[int | None] = mapped_column(Integer)
     estimated_output_tokens: Mapped[int | None] = mapped_column(Integer)
     estimated_cost: Mapped[Decimal | None] = mapped_column(Money)
+
+
+class RejectionCounter(Base):
+    """Cumulative count per fixed error code of chat calls rejected before authentication."""
+
+    __tablename__ = "rejection_counters"
+
+    error_code: Mapped[str] = mapped_column(Text, primary_key=True)
+    count: Mapped[int] = mapped_column(Integer)
+    last_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

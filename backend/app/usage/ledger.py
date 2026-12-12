@@ -1,11 +1,12 @@
 """Plain sync writes, each in its own short transaction (call through the threadpool)."""
 
 from sqlalchemy import Engine, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from app.keys.models import utcnow
 from app.usage.cost import cost
-from app.usage.models import ChatRequest, DeploymentAttempt
+from app.usage.models import ChatRequest, DeploymentAttempt, RejectionCounter
 
 
 def _priced(attempt: DeploymentAttempt) -> DeploymentAttempt:
@@ -61,6 +62,24 @@ def record_rejection(
                 outcome="rejected",
                 error_code=error_code,
                 usage_complete=True,
+            )
+        )
+
+
+REJECTION_CODES = frozenset(
+    {"invalid_api_key", "too_many_failed_attempts", "invalid_request_error", "other"}
+)
+
+
+def count_rejection(engine: Engine, error_code: str | None) -> None:
+    """One atomic upsert; any code outside the fixed set is stored as `other`, so at most 4 rows."""
+    code = error_code if error_code in REJECTION_CODES else "other"
+    stmt = insert(RejectionCounter).values(error_code=code, count=1, last_at=utcnow())
+    with engine.begin() as conn:
+        conn.execute(
+            stmt.on_conflict_do_update(
+                index_elements=["error_code"],
+                set_={"count": RejectionCounter.count + 1, "last_at": stmt.excluded.last_at},
             )
         )
 

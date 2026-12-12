@@ -1,20 +1,21 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from threading import Barrier, Thread
 
 from alembic.autogenerate import compare_metadata
 from alembic.command import downgrade, upgrade
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import Engine, inspect, select, text
+from sqlalchemy import Engine, create_engine, func, inspect, select, text
 from sqlalchemy.orm import Session
 
 import app.keys.models  # noqa: F401  (registers gateway_keys on Base.metadata)
 from app.db import Base, make_engine
 from app.seed import ALEMBIC_INI
 from app.usage.cost import cost
-from app.usage.ledger import finish_request, record_attempt, start_request
-from app.usage.models import ChatRequest, DeploymentAttempt
+from app.usage.ledger import count_rejection, finish_request, record_attempt, start_request
+from app.usage.models import ChatRequest, DeploymentAttempt, RejectionCounter
 
 PRICE_IN, PRICE_OUT = Decimal("0.15"), Decimal("0.6")
 
@@ -181,4 +182,93 @@ def test_estimated_columns_migrate_up_and_down(tmp_path: Path) -> None:
         c["name"]
         for c in inspect(make_engine(tmp_path / "m.db")).get_columns("deployment_attempts")
     }
+    engine.dispose()
+
+
+def counts(engine: Engine) -> dict[str, int]:
+    with Session(engine) as session:
+        return {r.error_code: r.count for r in session.scalars(select(RejectionCounter))}
+
+
+def test_rejection_counter_migrates_and_keeps_existing_rows(tmp_path: Path) -> None:
+    path = tmp_path / "m.db"
+    config = Config(ALEMBIC_INI)
+    config.attributes["db_path"] = path
+    upgrade(config, "0005")
+    tables = ("chat_requests", "deployment_attempts", "budget_holds")
+    plain = create_engine(f"sqlite:///{path}")  # foreign keys off: seed without a key row
+    with plain.begin() as conn:
+        conn.exec_driver_sql(
+            "insert into chat_requests (id, started_at, outcome) values ('r1', '2026-01-01', 'x')"
+        )
+        conn.exec_driver_sql(
+            "insert into budget_holds (key_id, request_id, deployment_id, amount)"
+            " values (1, 'r1', 'd', '0.5')"
+        )
+        conn.exec_driver_sql(
+            "insert into deployment_attempts (request_id, attempt_no, provider, deployment_id,"
+            " upstream_model, input_price_per_1m, output_price_per_1m, currency, started_at,"
+            " finished_at, latency_ms, outcome, injected, usage_complete) values ('r1', 1, 'p',"
+            " 'd', 'm', '1', '1', 'USD', '2026-01-01', '2026-01-01', 1, 'ok', 0, 0)"
+        )
+
+    def dump() -> list[list[tuple[object, ...]]]:
+        with plain.connect() as conn:
+            return [list(conn.exec_driver_sql(f"select * from {t}")) for t in tables]
+
+    before = dump()
+    upgrade(config, "head")
+    assert dump() == before and all(before)
+    insp = inspect(plain)
+    assert {c["name"] for c in insp.get_columns("rejection_counters")} == {
+        "error_code",
+        "count",
+        "last_at",
+    }
+    assert insp.get_pk_constraint("rejection_counters")["constrained_columns"] == ["error_code"]
+    downgrade(config, "0005")
+    assert "rejection_counters" not in inspect(plain).get_table_names()
+    assert dump() == before
+    plain.dispose()
+
+
+def test_concurrent_increments_from_two_engines_lose_none(db: Path) -> None:
+    engines = [make_engine(db), make_engine(db)]
+    barrier = Barrier(8)
+
+    def work(engine: Engine) -> None:
+        barrier.wait()
+        for _ in range(50):
+            count_rejection(engine, "invalid_api_key")
+
+    threads = [Thread(target=work, args=(engines[i % 2],)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert counts(engines[0]) == {"invalid_api_key": 400}
+    for e in engines:
+        e.dispose()
+
+
+def test_count_persists_across_a_new_engine(db: Path) -> None:
+    first = make_engine(db)
+    count_rejection(first, "too_many_failed_attempts")
+    count_rejection(first, "too_many_failed_attempts")
+    first.dispose()
+    second = make_engine(db)
+    assert counts(second) == {"too_many_failed_attempts": 2}
+    second.dispose()
+
+
+def test_codes_outside_the_fixed_set_collapse_into_other(db: Path) -> None:
+    engine = make_engine(db)
+    for code in [f"attacker-{i}" for i in range(500)] + [None, "", "INVALID_API_KEY"]:
+        count_rejection(engine, code)
+    for code in ("invalid_api_key", "too_many_failed_attempts", "invalid_request_error", "other"):
+        count_rejection(engine, code)
+    with Session(engine) as session:
+        assert session.scalar(select(func.count()).select_from(RejectionCounter)) == 4
+        assert session.scalar(select(func.count()).select_from(ChatRequest)) == 0
+    assert counts(engine)["other"] == 504
     engine.dispose()
