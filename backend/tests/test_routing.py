@@ -109,7 +109,6 @@ def upstream() -> Upstream:
     ("failure", "upstream_status", "code"),
     [
         (_raise(httpx.ReadTimeout), None, "upstream_timeout"),
-        (_raise(httpx.ConnectError), None, "upstream_unavailable"),
         (_status(429), 429, "upstream_error"),
         (_status(502), 502, "upstream_error"),
         (_status(503), 503, "upstream_error"),
@@ -195,6 +194,35 @@ def test_ineligible_failure_does_not_fall_back(
         upstream_status,
         code,
     )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_connection_failure_does_not_fall_back(
+    stream: bool, make_api: Callable[..., TestClient], upstream: Upstream, db: Path
+) -> None:
+    upstream.reply = _primary_fails(_raise(httpx.ConnectError))
+    response = make_api().post(PATH, json={**BODY, "stream": stream})
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "upstream_unavailable"
+    assert _models(upstream) == [PRIMARY]  # the fallback is never contacted
+    request, (attempt,) = _rows(db)
+    assert (request.outcome, request.http_status) == ("error", 502)
+    assert (attempt.outcome, attempt.error_code) == ("error", "upstream_unavailable")
+
+
+def test_connection_failures_still_open_the_breaker(
+    make_api: Callable[..., TestClient], upstream: Upstream
+) -> None:
+    upstream.reply = _primary_fails(_raise(httpx.ConnectError))
+    api = make_api()
+    assert [api.post(PATH, json=BODY).status_code for _ in range(3)] == [502, 502, 502]
+    upstream.requests.clear()
+
+    response = api.post(PATH, json=BODY)
+
+    assert response.headers["X-Gateway-Deployment"] == "smart-chat-fallback"
+    assert _models(upstream) == [FALLBACK]  # the open primary was skipped, not called
 
 
 def test_exhausted_deployments_return_the_last_mapped_error(

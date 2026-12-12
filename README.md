@@ -105,7 +105,7 @@ Each alias lists its deployments in order (`backend/catalog.json`). The router t
 | Upstream failure | Gateway status / `code` | Falls back |
 | --- | --- | --- |
 | timeout | 504 `upstream_timeout` | yes |
-| connection error; stream ended without `[DONE]` before its first chunk | 502 `upstream_unavailable` | yes |
+| connection error; stream ended without `[DONE]` before its first chunk | 502 `upstream_unavailable` | no |
 | HTTP or error event 429, 502, 503, 504 | same status, `upstream_error` | yes |
 | HTTP or error event 401, 403 (KodikRouter rejected the gateway's key) | 502 `upstream_auth_failed` | no |
 | HTTP or error event 400, 402, 404, 500 or any other status ≥ 400 | same status, `upstream_error` | no |

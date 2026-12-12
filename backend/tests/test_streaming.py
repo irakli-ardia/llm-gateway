@@ -163,8 +163,9 @@ def test_include_usage_forwards_the_usage_chunk(api: TestClient) -> None:
     [
         503,
         429,
+        502,
+        504,
         [b'data: {"error": {"code": 503, "message": "upstream detail"}}\n\n'],
-        [b": keepalive\n\n"],  # EOF before the first chunk
     ],
 )
 def test_failure_before_first_chunk_falls_back(
@@ -188,6 +189,7 @@ def test_failure_before_first_chunk_falls_back(
         (401, 502, "upstream_auth_failed"),
         ([b"data: not json\n\n"], 502, "upstream_bad_response"),
         ([DONE], 502, "upstream_bad_response"),  # nothing to relay
+        ([b": keepalive\n\n"], 502, "upstream_unavailable"),  # EOF before the first chunk
     ],
 )
 def test_ineligible_failure_before_first_chunk_is_a_json_error(

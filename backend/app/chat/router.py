@@ -32,7 +32,7 @@ T = TypeVar("T")
 FALLBACK_STATUSES = frozenset({429, 502, 503, 504})
 _FAILURES = {
     "timeout": (504, "upstream_timeout", "Upstream provider timed out.", True),
-    "connection": (502, "upstream_unavailable", "Upstream provider is unreachable.", True),
+    "connection": (502, "upstream_unavailable", "Upstream provider is unreachable.", False),
     "bad_response": (
         502,
         "upstream_bad_response",
@@ -185,7 +185,7 @@ async def _route(
             result = await send(deployment)
         except UpstreamError as error:
             gateway, fallback = _classify(error)
-            if fallback:  # only failures the router may retry count against a deployment
+            if fallback or error.kind == "connection":  # health signals; not only retryable ones
                 breaker.failure(deployment.id)
             attempt = _attempt(call, no, deployment, catalog.currency, started_at, began)
             attempt.outcome, attempt.error_code = "error", gateway.code
