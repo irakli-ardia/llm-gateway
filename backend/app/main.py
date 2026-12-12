@@ -9,6 +9,8 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.routing import Match
+from starlette.types import Receive, Scope, Send
 
 from app.chat.catalog import load_catalog
 from app.chat.routes import router as chat_router
@@ -27,6 +29,22 @@ logger = logging.getLogger(__name__)
 # Own handler: uvicorn configures only its loggers, so INFO from the root would be dropped.
 access_log = logging.getLogger("app.access")
 CHAT_PATH = "/v1/chat/completions"
+
+
+class FrontendFiles(StaticFiles):
+    """The "/" mount fully matches every path, which hides a route's 405: restore it."""
+
+    def __init__(self, app: FastAPI, directory: Path) -> None:
+        super().__init__(directory=directory, html=True)
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        for route in self.app.routes:
+            match, child_scope = route.matches(scope)
+            if match is Match.PARTIAL:  # the route's own handler raises the 405 with Allow
+                scope.update(child_scope)
+                return await route.handle(scope, receive, send)
+        await super().__call__(scope, receive, send)
 
 
 def create_app(
@@ -57,7 +75,7 @@ def create_app(
         # Mounted at startup, after every route, so API paths win and unknown /v1 and
         # /admin paths keep the JSON envelope.
         if (static_dir / "index.html").is_file():
-            app.mount("/", StaticFiles(directory=static_dir, html=True))
+            app.mount("/", FrontendFiles(app, static_dir))
         app.state.engine = make_engine(active.db_path)
         try:
             # httpx retries nothing by default; the router owns every retry.

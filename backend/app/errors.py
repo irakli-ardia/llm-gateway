@@ -1,5 +1,7 @@
 """OpenAI error envelopes for every error the gateway returns."""
 
+from collections.abc import Mapping
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -25,7 +27,7 @@ def error_response(
     message: str,
     type_: str,
     code: str | None,
-    headers: dict[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     body = {"error": {"message": message, "type": type_, "param": None, "code": code}}
     return JSONResponse(body, status_code=status, headers=headers)
@@ -33,7 +35,12 @@ def error_response(
 
 def _validation_message(exc: RequestValidationError) -> str:
     # Locations and pydantic's fixed messages only: the rejected input is never echoed.
-    parts = [f"{'.'.join(str(p) for p in error['loc'])}: {error['msg']}" for error in exc.errors()]
+    parts = []
+    for error in exc.errors():
+        loc = error["loc"]
+        if error["type"] == "extra_forbidden":  # the last part is a client-chosen field name
+            loc = (*loc[:-1], "<field>")
+        parts.append(f"{'.'.join(str(p) for p in loc)}: {error['msg']}")
     return "Invalid request: " + "; ".join(parts)
 
 
@@ -52,4 +59,6 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
-        return error_response(exc.status_code, str(exc.detail), "invalid_request_error", None)
+        return error_response(
+            exc.status_code, str(exc.detail), "invalid_request_error", None, exc.headers
+        )

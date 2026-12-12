@@ -98,3 +98,33 @@ def test_network_guard_blocks_non_loopback_and_allows_loopback() -> None:
     with socket.create_server(("127.0.0.1", 0)) as server:
         with socket.create_connection(server.getsockname()):
             pass
+
+
+def test_405_keeps_allow_header(db: Path, tmp_path: Path) -> None:
+    app = create_app(Settings("k", "t", db), static_dir=tmp_path)
+
+    @app.post("/probe")
+    def probe() -> None: ...
+
+    with TestClient(app) as test_client:
+        response = test_client.get("/probe")
+    assert response.status_code == 405
+    assert response.headers["Allow"] == "POST"
+    assert response.json()["error"]["message"] == "Method Not Allowed"
+
+
+def test_unknown_field_name_is_not_echoed(db: Path) -> None:
+    app = create_app(Settings("k", "t", db))
+
+    class Body(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        n: int
+
+    @app.post("/probe")
+    def probe(body: Body) -> None: ...
+
+    with TestClient(app) as test_client:
+        response = test_client.post("/probe", json={"n": 1, "secret_field_name": 1})
+    assert response.status_code == 400
+    assert "secret_field_name" not in response.text
+    assert "Extra inputs are not permitted" in response.json()["error"]["message"]

@@ -33,3 +33,16 @@ def test_unknown_api_paths_keep_the_json_envelope(tmp_path: Path) -> None:
             assert response.status_code == 404
             assert response.headers["content-type"].startswith("application/json")
             assert response.json()["error"]["type"]
+
+
+def test_wrong_method_on_known_api_path_is_405_with_allow(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("x")
+    with _client(tmp_path) as client:
+        response = client.get("/v1/chat/completions")
+        assert response.status_code == 405
+        assert response.headers["Allow"] == "POST"
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["error"]["message"] == "Method Not Allowed"
+        # Unknown paths stay 404 and the frontend is still served.
+        assert client.get("/v1/nope").status_code == 404
+        assert client.get("/").status_code == 200
