@@ -76,3 +76,7 @@ class DeploymentAttempt(Base):
     output_tokens: Mapped[int | None] = mapped_column(Integer)
     cost: Mapped[Decimal | None] = mapped_column(Money)
     usage_complete: Mapped[bool] = mapped_column(Boolean)
+    # Gateway guesses when the provider reported no usage; never mixed with the reported fields.
+    estimated_input_tokens: Mapped[int | None] = mapped_column(Integer)
+    estimated_output_tokens: Mapped[int | None] = mapped_column(Integer)
+    estimated_cost: Mapped[Decimal | None] = mapped_column(Money)

@@ -16,6 +16,14 @@ def _priced(attempt: DeploymentAttempt) -> DeploymentAttempt:
         attempt.output_price_per_1m,
     )
     attempt.usage_complete = attempt.cost is not None
+    if attempt.usage_complete:  # reported usage wins: an estimate is never kept beside it
+        attempt.estimated_input_tokens = attempt.estimated_output_tokens = None
+    attempt.estimated_cost = cost(
+        attempt.estimated_input_tokens,
+        attempt.estimated_output_tokens,
+        attempt.input_price_per_1m,
+        attempt.output_price_per_1m,
+    )
     return attempt
 
 

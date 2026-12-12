@@ -3,12 +3,15 @@ from decimal import Decimal
 from pathlib import Path
 
 from alembic.autogenerate import compare_metadata
+from alembic.command import downgrade, upgrade
+from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, inspect, select, text
 from sqlalchemy.orm import Session
 
 import app.keys.models  # noqa: F401  (registers gateway_keys on Base.metadata)
 from app.db import Base, make_engine
+from app.seed import ALEMBIC_INI
 from app.usage.cost import cost
 from app.usage.ledger import finish_request, record_attempt, start_request
 from app.usage.models import ChatRequest, DeploymentAttempt
@@ -126,3 +129,56 @@ def test_reported_zero_usage_differs_from_absent_usage(db: Path) -> None:
         assert row.usage_complete is False  # one unknown attempt makes the request incomplete
     finally:
         engine.dispose()
+
+
+def stored_attempt(engine: Engine, no: int) -> DeploymentAttempt:
+    with Session(engine) as session:
+        return session.scalars(
+            select(DeploymentAttempt).where(DeploymentAttempt.attempt_no == no)
+        ).one()
+
+
+def test_estimates_sit_beside_null_reported_usage(db: Path) -> None:
+    engine = make_engine(db)
+    try:
+        start_request(engine, "req-1", None, "smart-chat", False)
+        estimated = attempt(1, None, "success")
+        estimated.estimated_input_tokens, estimated.estimated_output_tokens = 1000, 500
+        assert finish(engine, estimated)
+        row = stored_attempt(engine, 1)
+        assert (row.input_tokens, row.output_tokens, row.cost) == (None, None, None)
+        assert row.usage_complete is False
+        assert (row.estimated_input_tokens, row.estimated_output_tokens) == (1000, 500)
+        assert row.estimated_cost == Decimal("0.00045")
+    finally:
+        engine.dispose()
+
+
+def test_estimates_are_dropped_when_usage_was_reported(db: Path) -> None:
+    engine = make_engine(db)
+    try:
+        start_request(engine, "req-1", None, "smart-chat", False)
+        reported = attempt(1, (10, 5), "success")
+        reported.estimated_input_tokens, reported.estimated_output_tokens = 99, 99
+        assert finish(engine, reported)
+        row = stored_attempt(engine, 1)
+        assert row.cost == Decimal("0.0000045")
+        assert (row.estimated_input_tokens, row.estimated_output_tokens) == (None, None)
+        assert row.estimated_cost is None
+    finally:
+        engine.dispose()
+
+
+def test_estimated_columns_migrate_up_and_down(tmp_path: Path) -> None:
+    config = Config(ALEMBIC_INI)
+    config.attributes["db_path"] = tmp_path / "m.db"
+    upgrade(config, "head")
+    engine = make_engine(tmp_path / "m.db")
+    cols = {"estimated_input_tokens", "estimated_output_tokens", "estimated_cost"}
+    assert cols <= {c["name"] for c in inspect(engine).get_columns("deployment_attempts")}
+    downgrade(config, "0003")
+    assert not cols & {
+        c["name"]
+        for c in inspect(make_engine(tmp_path / "m.db")).get_columns("deployment_attempts")
+    }
+    engine.dispose()

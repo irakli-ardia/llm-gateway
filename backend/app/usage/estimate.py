@@ -1,6 +1,6 @@
-"""Prompt-token estimate for budgeting before a call.
+"""Token estimates for budgeting and for attempts whose provider reported no usage.
 
-An estimate is never stored as usage: reported usage stays null when the provider sent none.
+Estimates live only in the estimated_* columns: reported usage stays null when none was sent.
 """
 
 from collections.abc import Sequence
@@ -16,3 +16,7 @@ MESSAGE_OVERHEAD = 4  # role and framing tokens per message
 
 def estimate_prompt_tokens(contents: Sequence[str]) -> int:
     return sum(ceil(len(text) / CHARS_PER_TOKEN) + MESSAGE_OVERHEAD for text in contents)
+
+
+def estimate_output_tokens(chars: int) -> int:
+    return ceil(chars / CHARS_PER_TOKEN)
