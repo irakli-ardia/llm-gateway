@@ -32,6 +32,7 @@ function call(response: Response | Promise<Response>, signal = new AbortControll
     system: "",
     user: "Hi",
     stream: true,
+    maxTokens: null,
     signal,
     onDelta: (d) => deltas.push(d),
   });
@@ -97,6 +98,7 @@ describe("sendChat", () => {
       system: "Be brief.",
       user: "Hi",
       stream: true,
+      maxTokens: null,
       signal: controller.signal,
       onDelta: () => controller.abort(),
     });
@@ -128,6 +130,7 @@ describe("sendChat", () => {
       system: "",
       user: "Hi",
       stream: false,
+      maxTokens: null,
       signal: new AbortController().signal,
       onDelta: (d) => deltas.push(d),
     });

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isRecord } from "../src/api";
 import { PlaygroundScreen } from "../src/playground/playground-screen";
 import { RequestDetail } from "../src/playground/request-detail";
 
@@ -138,6 +139,133 @@ describe("playground screen", () => {
     expect(screen.getByText("Hel")).toBeTruthy();
     expect(await screen.findByText(/has not finished recording/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Stop" })).toHaveProperty("disabled", true);
+  });
+});
+
+describe("playground key, cap and tap target", () => {
+  const chatBody = () => {
+    const call = fetchMock.mock.calls.find(([url]) => url === "/v1/chat/completions");
+    const body: unknown = JSON.parse(String(call?.[1]?.body));
+    return isRecord(body) ? body : {};
+  };
+
+  it("sends max tokens only when filled, so a capped key succeeds", async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/v1/models") {
+        return Response.json({ data: [{ id: "smart-chat" }] });
+      }
+      if (url.startsWith("/admin/requests/")) {
+        return Response.json(DETAIL);
+      }
+      const sent: unknown = JSON.parse(String(init?.body));
+      const capped = isRecord(sent) && "max_tokens" in sent;
+      return capped
+        ? Response.json(
+            { choices: [{ message: { content: "ok" } }] },
+            { headers: { "X-Request-ID": "req-1" } },
+          )
+        : Response.json(
+            { error: { code: "max_tokens_required", message: "Set max_tokens." } },
+            { status: 400 },
+          );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<PlaygroundScreen token="adm" onUnauthorized={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText("Stream"));
+    await sendPrompt("Hi");
+    expect(await screen.findByText(/Set max_tokens/)).toBeTruthy();
+    expect(chatBody()).not.toHaveProperty("max_tokens");
+
+    fetchMock.mockClear();
+    fireEvent.change(screen.getByLabelText("Max tokens (optional)"), { target: { value: "64" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("ok")).toBeTruthy();
+    expect(chatBody()).toHaveProperty("max_tokens", 64);
+  });
+
+  async function sendWithCap(cap: string) {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/v1/models") {
+        return Response.json({ data: [{ id: "smart-chat" }] });
+      }
+      return Response.json({ choices: [{ message: { content: "ok" } }] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<PlaygroundScreen token="adm" onUnauthorized={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText("Stream"));
+    fireEvent.change(screen.getByLabelText("Max tokens (optional)"), { target: { value: cap } });
+    await sendPrompt("Hi");
+  }
+
+  it.each([
+    ["", undefined],
+    ["64", 64],
+    [" 64 ", 64],
+    ["1e3", 1000],
+    ["1E3", 1000],
+    ["12.0", 12],
+  ])("accepts max tokens %j and sends %j", async (cap, sent) => {
+    await sendWithCap(cap);
+    expect(await screen.findByText("ok")).toBeTruthy();
+    expect(chatBody().max_tokens).toBe(sent);
+  });
+
+  it.each(["0", "-5", "-0", "1.5", "abc", "0x10", "0b11", "1_000", "1e400", "9007199254740993"])(
+    "rejects max tokens %j without sending a chat request",
+    async (cap) => {
+      await sendWithCap(cap);
+      expect(await screen.findByText(/Max tokens must be a whole number/)).toBeTruthy();
+      expect(fetchMock.mock.calls.some(([url]) => url === "/v1/chat/completions")).toBe(false);
+    },
+  );
+
+  it("clears the model list and selection when the key changes", async () => {
+    start();
+    await sendPrompt("Hi");
+    fireEvent.change(screen.getByLabelText("Gateway key"), { target: { value: "gw_other" } });
+
+    expect(screen.queryByRole("option", { name: "smart-chat" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", true);
+  });
+
+  it("ignores a model list that arrives after the key changed", async () => {
+    let release: (() => void) | undefined;
+    fetchMock.mockImplementation(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return Response.json({ data: [{ id: "smart-chat" }] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<PlaygroundScreen token="adm" onUnauthorized={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Gateway key"), { target: { value: "gw_old" } });
+    fireEvent.click(screen.getByRole("button", { name: "Load models" }));
+    fireEvent.change(screen.getByLabelText("Gateway key"), { target: { value: "gw_new" } });
+    release?.();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(screen.queryByRole("option", { name: "smart-chat" })).toBeNull();
+  });
+
+  it("aborts the chat on unmount", async () => {
+    start();
+    await sendPrompt("Hi");
+    const call = fetchMock.mock.calls.find(([url]) => url === "/v1/chat/completions");
+    expect(call?.[1]?.signal?.aborted).toBe(false);
+    cleanup();
+    expect(call?.[1]?.signal?.aborted).toBe(true);
+  });
+
+  it("gives the Stream checkbox a minimum tap size in the stylesheet", async () => {
+    // Vitest blanks imported CSS, and the project has no Node typings: read the file untyped, then narrow.
+    const specifier = "node:fs";
+    const fs: unknown = await import(specifier);
+    const read = isRecord(fs) ? fs.readFileSync : null;
+    const css: unknown = typeof read === "function" ? read("src/styles.css", "utf8") : null;
+    expect(css).toMatch(/label:has\(> input\[type="checkbox"\]\) \{[^}]*min-height: 2\.75rem/);
   });
 });
 

@@ -120,6 +120,7 @@ label:has(> input[type="checkbox"]) {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
+  min-height: 2.75rem;
   color: var(--ink);
 }
 

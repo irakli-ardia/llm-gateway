@@ -7,6 +7,7 @@ type ChatInput = {
   system: string;
   user: string;
   stream: boolean;
+  maxTokens: number | null;
   signal: AbortSignal;
   onDelta: (text: string) => void;
 };
@@ -20,7 +21,7 @@ export type ChatResult = { requestId: string | null; text: string; stopped: bool
  * `stopped: true` and the text so far.
  */
 export async function sendChat(input: ChatInput): Promise<ChatResult> {
-  const { key, alias, system, user, stream, signal, onDelta } = input;
+  const { key, alias, system, user, stream, maxTokens, signal, onDelta } = input;
   const messages = [{ role: "user", content: user }];
   if (system) {
     messages.unshift({ role: "system", content: system });
@@ -37,7 +38,12 @@ export async function sendChat(input: ChatInput): Promise<ChatResult> {
     const response = await fetch("/v1/chat/completions", {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: alias, messages, stream }),
+      body: JSON.stringify({
+        model: alias,
+        messages,
+        stream,
+        ...(maxTokens === null ? {} : { max_tokens: maxTokens }),
+      }),
       signal,
     });
     requestId = response.headers.get("X-Request-ID");

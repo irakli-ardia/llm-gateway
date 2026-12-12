@@ -1,9 +1,19 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch, describe, isRecord } from "../api";
 import { sendChat } from "./chat";
 import { RequestDetail } from "./request-detail";
 
 type Props = { token: string; onUnauthorized: () => void };
+
+/** Empty means no cap (null); anything else must be a positive safe integer (1e3 is 1000) or it is undefined. */
+function parseMaxTokens(text: string): number | null | undefined {
+  if (text.trim() === "") {
+    return null;
+  }
+  // Number() alone would also take 0x10 or 0b11 as a number.
+  const value = /^\d+(\.\d+)?(e\d+)?$/i.test(text.trim()) ? Number(text) : Number.NaN;
+  return Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+}
 
 /** What the last call left behind: its request ID (null if stopped before headers) and how it ended. */
 type Outcome = { requestId: string | null; stopped: boolean };
@@ -25,26 +35,52 @@ export function PlaygroundScreen({ token, onUnauthorized }: Props) {
   const [system, setSystem] = useState("");
   const [user, setUser] = useState("");
   const [stream, setStream] = useState(true);
+  const [maxTokens, setMaxTokens] = useState("");
+  const [maxTokensError, setMaxTokensError] = useState(false);
   const [running, setRunning] = useState<AbortController | null>(null);
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
 
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  const keyVersion = useRef(0);
+
+  function changeKey(next: string) {
+    keyVersion.current += 1;
+    setKey(next);
+    setModels(null);
+    setModelsError(null);
+    setAlias("");
+  }
+
   async function fetchModels() {
     setModelsError(null);
+    const version = keyVersion.current;
     try {
       const found = await loadModels(key.trim());
-      setModels(found);
-      setAlias(found[0] ?? "");
+      if (version === keyVersion.current) {
+        setModels(found);
+        setAlias(found[0] ?? "");
+      }
     } catch (failure) {
-      setModels(null);
-      setModelsError(describe(failure));
+      if (version === keyVersion.current) {
+        setModels(null);
+        setModelsError(describe(failure));
+      }
     }
   }
 
   async function send(event: FormEvent) {
     event.preventDefault();
+    const cap = parseMaxTokens(maxTokens);
+    setMaxTokensError(cap === undefined);
+    if (cap === undefined) {
+      return;
+    }
     const controller = new AbortController();
+    active.current = controller;
     setRunning(controller);
     setOutput("");
     setError(null);
@@ -56,6 +92,7 @@ export function PlaygroundScreen({ token, onUnauthorized }: Props) {
         system,
         user,
         stream,
+        maxTokens: cap,
         signal: controller.signal,
         onDelta: (delta) => setOutput((text) => text + delta),
       });
@@ -82,7 +119,7 @@ export function PlaygroundScreen({ token, onUnauthorized }: Props) {
           type="password"
           autoComplete="off"
           value={key}
-          onChange={(event) => setKey(event.target.value)}
+          onChange={(event) => changeKey(event.target.value)}
         />{" "}
         <button type="button" disabled={!key.trim()} onClick={() => void fetchModels()}>
           Load models
@@ -110,7 +147,22 @@ export function PlaygroundScreen({ token, onUnauthorized }: Props) {
               onChange={(event) => setStream(event.target.checked)}
             />{" "}
             Stream
-          </label>
+          </label>{" "}
+          <label htmlFor="max-tokens">Max tokens (optional)</label>{" "}
+          <input
+            id="max-tokens"
+            type="text"
+            inputMode="numeric"
+            value={maxTokens}
+            onChange={(event) => {
+              setMaxTokens(event.target.value);
+              setMaxTokensError(false);
+            }}
+            aria-invalid={maxTokensError}
+          />
+          {maxTokensError && (
+            <span role="alert"> Max tokens must be a whole number of at least 1.</span>
+          )}
         </p>
         <p>
           <label htmlFor="system-prompt">System prompt (optional)</label>
