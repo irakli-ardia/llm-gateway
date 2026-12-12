@@ -16,6 +16,7 @@ from app.db import make_engine
 from app.main import create_app
 from app.providers.base import UpstreamError
 from app.providers.openai_compat import OpenAICompat
+from app.usage.models import ChatRequest as RequestRow
 from app.usage.models import DeploymentAttempt
 
 REQUEST = ChatRequest.model_validate(
@@ -222,3 +223,66 @@ def test_gateway_streams_through_the_compat_provider(
     assert str(request.url) == f"{BASE_URL}/chat/completions"
     assert request.headers["Authorization"] == "Bearer compat-dummy"
     assert _attempt_provider(db) == ("openai-compat", "d1")
+
+
+def test_gateway_falls_back_from_kodikrouter_to_the_compat_provider(
+    db: Path, add_key: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployments = [
+        {
+            "id": id_,
+            "provider": provider,
+            "upstream_model": model,
+            "input_price_per_1m": "0",
+            "output_price_per_1m": "0",
+        }
+        for id_, provider, model in [("d1", "kodikrouter", "p/m"), ("d2", "openai-compat", "c/m")]
+    ]
+    catalog = Catalog.model_validate(
+        {
+            "verified": False,
+            "currency": "USD",
+            "models": [{"alias": "a", "deployments": deployments}],
+        }
+    )
+    monkeypatch.setattr("app.main.load_catalog", lambda: catalog)
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.host == "compat.test":
+            return httpx.Response(200, json=COMPLETION)
+        return httpx.Response(503, json={"error": "upstream detail"})
+
+    settings = Settings("kodik-dummy", "t", db, None, "compat-dummy", BASE_URL)
+    body = {"model": "a", "messages": [{"role": "user", "content": "Hi"}]}
+    with TestClient(
+        create_app(settings, httpx.MockTransport(handler)),
+        headers={"Authorization": f"Bearer {add_key()}"},
+    ) as client:
+        response = client.post("/v1/chat/completions", json=body)
+
+    assert response.status_code == 200
+    assert response.headers["X-Gateway-Deployment"] == "d2"
+    assert response.json()["choices"][0]["message"]["content"] == "Hi!"
+    assert [(r.url.host, json.loads(r.content)["model"]) for r in sent] == [
+        ("api.kodikrouter.ru", "p/m"),
+        ("compat.test", "c/m"),
+    ]
+    assert sent[0].headers["Authorization"] == "Bearer kodik-dummy"
+    assert sent[1].headers["Authorization"] == "Bearer compat-dummy"
+    engine = make_engine(db)
+    try:
+        with Session(engine) as session:
+            (logged,) = session.scalars(select(RequestRow)).all()
+            assert (logged.outcome, logged.deployment_id) == ("success", "d2")
+            attempts = session.scalars(
+                select(DeploymentAttempt).order_by(DeploymentAttempt.attempt_no)
+            ).all()
+            assert [(a.provider, a.deployment_id, a.outcome) for a in attempts] == [
+                ("kodikrouter", "d1", "error"),
+                ("openai-compat", "d2", "success"),
+            ]
+            assert attempts[0].upstream_status == 503
+    finally:
+        engine.dispose()
