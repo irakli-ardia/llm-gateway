@@ -32,10 +32,21 @@ Record of the fixes made after the `m5-complete` audit (verdict `Partial`: 3 Med
 - **Explicit hold release** (`GET /admin/keys/{id}/holds`, `POST /admin/keys/{id}/holds/release`, migration 0005): admin token, explicit hold ids, acknowledge flag and reason; audited; frees exactly that amount once; the attempt cost stays null, so usage still reports unknown. Nothing releases a hold by age. Tests: `test_holds.py::test_release_needs_the_admin_token_and_an_explicit_request`, `::test_release_refuses_another_keys_hold_unknown_ids_and_repeats`, `::test_two_concurrent_releases_free_the_hold_once`, `::test_settling_after_a_release_cannot_free_it_twice`, `::test_nothing_releases_a_hold_by_age`, `::test_migration_adds_and_removes_the_hold_columns`.
 - **Throttle semantics (D1).** Invalid credentials are throttled per address (429 with `Retry-After` on the sixth failure in the window); valid credentials are neither refused nor counted. Accepted risk, graded Medium: a locked address can keep guessing and a correct guess succeeds, so gateway keys and the admin token must stay high-entropy. `X-Forwarded-For` is ignored (`test_auth.py::test_forwarded_for_is_ignored`).
 - **Fallback list (D3).** Fallback happens only on timeout, 429, 502, 503 and 504, matching `AGENTS.md`. A connection failure that is none of these returns the 502 `upstream_unavailable` envelope without contacting a second deployment, for streaming and non-streaming. `test_routing.py::test_eligible_failure_falls_back` and `::test_ineligible_failure_does_not_fall_back` cover the list.
-- **Bounded reads (D2).** Rejection rows are still stored, nothing is deleted or sampled. Counts and tokens come from SQL; costs are summed with `Decimal` over streamed rows with no SQL `SUM` or `CAST` on a money column (`test_bounded_reads.py::test_cost_sum_is_exact_and_no_sql_sum_touches_money`). A date range over the cap (366 days) is a 400, and request lists are limited.
+- **Bounded reads (D2).** Rows rejected after authentication are still stored; nothing is deleted or sampled (rejections before authentication: see "Rejection counters"). Counts and tokens come from SQL; costs are summed with `Decimal` over streamed rows with no SQL `SUM` or `CAST` on a money column (`test_bounded_reads.py::test_cost_sum_is_exact_and_no_sql_sum_touches_money`). A date range over the cap (366 days) is a 400, and request lists are limited.
   - **Capped:** `group_by=model` returns at most 50 groups (request count descending, alias ascending) plus a separate top-level `other` (`group_count`, `totals`, `series`), or `null` when nothing overflowed. The cells held are at most 52 × D (50 groups + overall + overflow, D at most 366 day buckets), independent of how many distinct aliases exist. Aliases are never truncated or merged.
   - **Not capped:** response bytes. The 50 returned aliases are client-supplied strings with no length limit found, so response size grows with alias length.
   - **Open:** disk growth. `group_by=key` is unchanged; it is bounded by the number of admin-created keys.
+
+## Rejection counters
+
+Amends D2 for chat requests rejected before successful authentication only; existing rows stay. Each such request increments a cumulative counter (table `rejection_counters`, migration 0006, `error_code` primary key, `count`, `last_at`) in one atomic upsert instead of writing a `chat_requests` row. The key set is fixed and server-defined (`invalid_api_key`, `too_many_failed_attempts`, `invalid_request_error`, `other`); any other value is stored as `other`, so the table never exceeds 4 rows.
+
+- **Classification:** "rejected before successful authentication", not "invalid credentials". `request.state.authenticated` is set in exactly one place, `require_gateway_key`, once the lookup finds a non-revoked key. An unset flag means authentication was not established. Malformed JSON with a valid key is counted as `invalid_request_error`, because FastAPI parses the body before it resolves dependencies. Valid JSON that fails the schema, an unknown model, a rate-limit 429, a budget 429 and `max_tokens_required` are authenticated rejections and keep their row.
+- **Cumulative:** counts are since the migration and are not date-filtered. The Usage screen and `/admin/usage` are unchanged.
+- **Departure from the archived brief:** `docs/archive/product-brief.md` asks for one row per chat call including rejections with the fields available. Most listed fields do not exist for an unauthenticated request, and the sanitized per-request access log still records each one individually.
+- **Metrics:** admin-only `GET /metrics` renders `gateway_rejected_before_auth_total{error_code="..."}`, one line per code with a count above zero.
+- **Remaining exposure:** only the counter-row cardinality is bounded. Every rejection is still one SQLite write, WAL and access-log growth are unchanged, and authenticated rejections and attempts still grow without a bound or pruning.
+- **Tests:** `test_rejection_counters.py`, `test_ledger.py`, `test_metrics.py`; `test_request_detail.py::test_rejected_call_has_no_attempts` and the 401 expectations in `test_routing.py` follow the counter policy.
 
 ## Extras evidence
 
@@ -50,7 +61,7 @@ For the README rewrite in `m5-finish` step 3. Mark an extra implemented only whe
 
 ## Open items
 
-- **Disk growth (f20).** Every rejected request and attempt is still stored; bounded reads do not close the storage part.
+- **Disk growth (f20).** Every authenticated rejection and every attempt is still stored; unauthenticated rejections are counted instead, which bounds only the counter rows, not write load or disk.
 - **f5.** No CI job builds the Docker image and two base images are unpinned. Fixing it needs installs and network access.
 - **f11.** Several files exceed the size aim in `AGENTS.md`; not split.
 - **f12.** `backend/tests/test_breaker.py` keeps its blanket `F401`/`F811` suppression.

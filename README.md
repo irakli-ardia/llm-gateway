@@ -172,12 +172,14 @@ Stop the API started by `make dev` or `make start` first: both use `127.0.0.1:80
 
 SQLite at `backend/data/gateway.db` (or `GATEWAY_DB_PATH`), changed only by Alembic migrations, which the seed applies.
 
-- `chat_requests`: one row per `POST /v1/chat/completions`, rejections included. The ID is the `X-Request-ID`; it holds key, alias, stream flag, start/finish time, latency, final deployment, HTTP status, `outcome` (`success`, `error`, `cancelled`, `rejected`; `NULL` while in flight), error code and `usage_complete`.
+- `chat_requests`: one row per `POST /v1/chat/completions` that passed authentication, rejections after authentication included. Requests rejected before successful authentication are counted, not stored (below). The ID is the `X-Request-ID`; it holds key, alias, stream flag, start/finish time, latency, final deployment, HTTP status, `outcome` (`success`, `error`, `cancelled`, `rejected`; `NULL` while in flight), error code and `usage_complete`.
 - `deployment_attempts`: one row per deployment tried, numbered within the request. It copies the deployment's provider, upstream model, prices and currency, so later catalog edits never change history, and stores latency, upstream status, outcome, error code, `injected`, input/output tokens and cost.
+
+- `rejection_counters`: cumulative counts of chat requests rejected before successful authentication, one row per fixed server-defined code (`invalid_api_key`, `too_many_failed_attempts`, `invalid_request_error`, `other`), so at most 4 rows. "Before successful authentication" means `require_gateway_key` never found a non-revoked key: a missing, wrong or revoked key, the throttle's 429, and malformed JSON with a valid key (FastAPI parses the body before it resolves the key, so that 400 is counted, not stored). Valid JSON that fails the schema, an unknown model, a rate-limit or budget 429 and `max_tokens_required` happen after authentication and still store a row. Counts are since the migration and are not date-filtered; the Usage screen and `/admin/usage` do not show them. Admin-only `GET /metrics` exposes them as `gateway_rejected_before_auth_total{error_code="..."}`, one line per code with a count above zero.
 
 Money is exact: prices and costs are `Decimal` values stored as TEXT. One pure function computes `cost = (input_tokens × input_price + output_tokens × output_price) / 1,000,000`, with no rounding. Request totals are not stored; they are the sum of the request's attempts.
 
-Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never zero. A request is usage-complete only when every attempt has known usage, so a real failed attempt without reported usage marks the request incomplete even if the fallback succeeded. Injected faults count as known zero usage. Rejected requests (401, 400, unknown model) have no attempts and are complete. A stream cancelled by the client after its first chunk is finalized once as `cancelled`, keeping only usage already reported. A client that disconnects while the gateway is still waiting for the first upstream chunk can leave the request row unfinished (`outcome` and `finished_at` stay `NULL`).
+Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never zero. A request is usage-complete only when every attempt has known usage, so a real failed attempt without reported usage marks the request incomplete even if the fallback succeeded. Injected faults count as known zero usage. Rejected requests (400, unknown model, rate limit, budget) have no attempts and are complete. A stream cancelled by the client after its first chunk is finalized once as `cancelled`, keeping only usage already reported. A client that disconnects while the gateway is still waiting for the first upstream chunk can leave the request row unfinished (`outcome` and `finished_at` stay `NULL`).
 
 **Unverified catalog.** `backend/catalog.json` has `"verified": false`: its upstream model IDs, prices and currency are placeholders until checked against KodikRouter with a real key, and the server logs a warning at startup.
 
@@ -211,6 +213,8 @@ Each implemented extra has backend tests under `backend/tests` that mock provide
 - A client disconnect while the gateway waits for the first upstream chunk can leave the request unfinished, and unfinished rows are never cleaned up.
 - 400 messages repeat the caller's unknown field names.
 - Usage is aggregated in Python, which suits demo-sized data.
+- Rejections before authentication are counted, not stored one row each. This departs from the archived brief (`docs/archive/product-brief.md`), which asks for a row per chat call including rejections, because most listed fields do not exist for them. The per-request access log still records each one individually.
+- Only the number of counter rows is bounded (at most 4). Rejections still cost one SQLite write each, WAL and access-log growth are unchanged, and authenticated rejections and attempts still grow without a bound or pruning.
 - Docker was checked only on macOS.
 
 ## Evidence without the live demo
