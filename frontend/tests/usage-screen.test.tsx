@@ -41,6 +41,7 @@ const row = (id: string) => ({
   estimated_output_tokens: null,
   estimated_cost: null,
 });
+const health = () => Response.json({ note: "State is per worker.", deployments: [] });
 const KEYS = { data: [{ id: 1, name: "ci" }] };
 
 afterEach(() => {
@@ -51,9 +52,13 @@ afterEach(() => {
 
 /** Routes by path so the order of the three parallel calls does not matter. */
 function serve(handlers: Record<string, () => Response>) {
+  const routes: Record<string, () => Response> = {
+    "/admin/health/deployments": health,
+    ...handlers,
+  };
   fetchMock.mockImplementation((input) => {
     const path = String(input).split("?")[0] ?? "";
-    const handler = handlers[path];
+    const handler = routes[path];
     return Promise.resolve(handler ? handler() : new Response("{}", { status: 404 }));
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -79,6 +84,32 @@ describe("usage screen", () => {
     expect(screen.getByText("0.0000009 USD")).toBeTruthy();
     expect(screen.getByRole("img", { name: "Requests per day" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("shows deployment health on the usage screen", async () => {
+    serve({
+      "/admin/usage": () => Response.json(USAGE),
+      "/admin/requests": () => Response.json({ data: [row("r1")], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+      "/admin/health/deployments": () =>
+        Response.json({
+          note: "State is per worker.",
+          deployments: [
+            {
+              deployment_id: "d1",
+              provider: "p1",
+              state: "open",
+              consecutive_failures: 3,
+              probe_in_seconds: 7.5,
+            },
+          ],
+        }),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+
+    expect(await screen.findByText("open, probe in 7.5 s")).toBeTruthy();
+    expect(screen.getByText("d1")).toBeTruthy();
+    expect(screen.getByText("State is per worker.")).toBeTruthy();
   });
 
   it("explains an empty result differently with and without filters", async () => {

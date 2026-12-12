@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch, describe, isRecord } from "../api";
 import { DailyChart } from "./daily-chart";
+import { DeploymentHealth } from "./deployment-health";
 import { RequestsTable } from "./requests-table";
 import {
   type Filters,
@@ -379,6 +380,7 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
         </label>
       </form>
       {body()}
+      <DeploymentHealth token={token} onUnauthorized={onUnauthorized} />
     </section>
   );
 }
