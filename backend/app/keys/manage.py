@@ -5,7 +5,9 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from datetime import UTC
 from decimal import Decimal, localcontext
+from typing import Any
 
 from fastapi import FastAPI
 from sqlalchemy import Connection, Engine, delete, insert, select, update
@@ -13,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.chat.catalog import Deployment
 from app.chat.schemas import ChatRequest as ChatBody
+from app.db import iso_utc
 from app.errors import GatewayError
 from app.keys.auth import new_key
 from app.keys.models import BudgetHold, GatewayKey, utcnow
@@ -96,7 +99,11 @@ def _held_and_recorded(conn: Connection, key_id: int) -> Decimal:
         .join(ChatRequest, ChatRequest.id == DeploymentAttempt.request_id)
         .where(ChatRequest.key_id == key_id)
     )
-    holds = conn.scalars(select(BudgetHold.amount).where(BudgetHold.key_id == key_id))
+    holds = conn.scalars(
+        select(BudgetHold.amount).where(
+            BudgetHold.key_id == key_id, BudgetHold.released_at.is_(None)
+        )
+    )
     with localcontext(EXACT):
         return sum((c for c in (*costs, *holds) if c is not None), Decimal(0))
 
@@ -144,7 +151,11 @@ def admit(
         for deployment_id, amount in amounts.items():
             conn.execute(
                 insert(BudgetHold).values(
-                    key_id=key_id, request_id=request_id, deployment_id=deployment_id, amount=amount
+                    key_id=key_id,
+                    request_id=request_id,
+                    deployment_id=deployment_id,
+                    amount=amount,
+                    created_at=utcnow(),
                 )
             )
         conn.commit()
@@ -158,7 +169,13 @@ def settle(engine: Engine, request_id: str) -> None:
     not free.
     """
     with Session(engine) as session, session.begin():
-        holds = list(session.scalars(select(BudgetHold).where(BudgetHold.request_id == request_id)))
+        holds = list(
+            session.scalars(
+                select(BudgetHold).where(
+                    BudgetHold.request_id == request_id, BudgetHold.released_at.is_(None)
+                )
+            )
+        )
         request = session.get(ChatRequest, request_id)
         # No deployment on a finalized request means the router failed before it could record
         # what was tried (e.g. the ledger write failed): billing is unknown, so every hold stays.
@@ -170,15 +187,92 @@ def settle(engine: Engine, request_id: str) -> None:
                 select(DeploymentAttempt).where(DeploymentAttempt.request_id == request_id)
             )
         }
-        for hold in holds:
-            if attempts.get(hold.deployment_id, Decimal(0)) is not None:
-                session.delete(hold)
+        settled = [h.id for h in holds if attempts.get(h.deployment_id, Decimal(0)) is not None]
+        # Re-checked in the statement itself: a hold released since the read above stays as audit.
+        session.execute(
+            delete(BudgetHold).where(BudgetHold.id.in_(settled), BudgetHold.released_at.is_(None))
+        )
 
 
 def release_unused(engine: Engine, request_id: str) -> None:
     """Delete the holds of a call that failed before any upstream call, so nothing was billed."""
     with Session(engine) as session, session.begin():
-        session.execute(delete(BudgetHold).where(BudgetHold.request_id == request_id))
+        session.execute(
+            delete(BudgetHold).where(
+                BudgetHold.request_id == request_id, BudgetHold.released_at.is_(None)
+            )
+        )
+
+
+def held_amounts(engine: Engine) -> dict[int, Decimal]:
+    """Unreleased hold totals by key, summed as Decimal (money is never summed in SQL)."""
+    totals: dict[int, Decimal] = {}
+    with engine.connect() as conn, localcontext(EXACT):
+        rows = conn.execute(
+            select(BudgetHold.key_id, BudgetHold.amount).where(BudgetHold.released_at.is_(None))
+        )
+        for key_id, amount in rows:
+            totals[key_id] = totals.get(key_id, Decimal(0)) + amount
+    return totals
+
+
+def list_holds(engine: Engine, key_id: int) -> list[dict[str, Any]] | None:
+    """Unreleased holds of a key with the outcome of the attempt they were reserved for; None if
+    there is no such key."""
+    with Session(engine) as session:
+        if session.get(GatewayKey, key_id) is None:
+            return None
+        rows = session.execute(
+            select(BudgetHold, DeploymentAttempt.outcome)
+            .outerjoin(
+                DeploymentAttempt,
+                (DeploymentAttempt.request_id == BudgetHold.request_id)
+                & (DeploymentAttempt.deployment_id == BudgetHold.deployment_id),
+            )
+            .where(BudgetHold.key_id == key_id, BudgetHold.released_at.is_(None))
+            .order_by(BudgetHold.id)
+        )
+        now = utcnow()
+        return [
+            {
+                "id": h.id,
+                "request_id": h.request_id,
+                "deployment_id": h.deployment_id,
+                "amount": str(h.amount),
+                "attempt_outcome": outcome,
+                "created_at": iso_utc(h.created_at),
+                "age_seconds": None
+                if h.created_at is None
+                else max(0, round((now - h.created_at.replace(tzinfo=UTC)).total_seconds())),
+            }
+            for h, outcome in rows
+        ]
+
+
+def release_holds(
+    engine: Engine, key_id: int, hold_ids: list[int], reason: str
+) -> list[tuple[int, Decimal]]:
+    """Free exactly these holds of this key, all or none. The write lock is taken before the
+    read (as in `admit`), so of two racing releases one finds the hold already released."""
+    with engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        found = {
+            h.id: h
+            for h in conn.execute(
+                select(BudgetHold).where(BudgetHold.id.in_(hold_ids), BudgetHold.key_id == key_id)
+            )
+        }
+        if len(found) != len(hold_ids):
+            raise GatewayError(404, "hold_not_found", "No such hold on this key.")
+        if any(h.released_at is not None for h in found.values()):
+            raise GatewayError(409, "hold_already_released", "A hold was already released.")
+        conn.execute(
+            update(BudgetHold)
+            .where(BudgetHold.id.in_(hold_ids))
+            .values(released_at=utcnow(), release_reason=reason)
+        )
+        conn.commit()
+    return [(i, Decimal(found[i].amount)) for i in hold_ids]
 
 
 def enforce_limits(

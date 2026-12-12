@@ -1,5 +1,5 @@
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
@@ -7,7 +7,14 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from app.db import iso_utc
 from app.errors import GatewayError
 from app.keys.auth import require_admin
-from app.keys.manage import create_key, list_keys, revoke_key
+from app.keys.manage import (
+    create_key,
+    held_amounts,
+    list_holds,
+    list_keys,
+    release_holds,
+    revoke_key,
+)
 from app.keys.models import GatewayKey
 
 router = APIRouter(prefix="/admin/keys", dependencies=[Depends(require_admin)])
@@ -33,7 +40,24 @@ class NewKey(BaseModel):
         return value
 
 
-def _key_json(key: GatewayKey) -> dict[str, Any]:
+class ReleaseHolds(BaseModel):
+    """Explicit and deliberate: IDs named one by one, an acknowledgement and a reason."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    hold_ids: Annotated[list[int], Field(min_length=1, max_length=100)]
+    acknowledge: Literal[True]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+    @field_validator("hold_ids")
+    @classmethod
+    def _distinct_ids(cls, ids: list[int]) -> list[int]:
+        if len(set(ids)) != len(ids) or any(not 1 <= i <= SQLITE_MAX_INT for i in ids):
+            raise ValueError("hold_ids must be distinct positive IDs")
+        return ids
+
+
+def _key_json(key: GatewayKey, held: Decimal = Decimal(0)) -> dict[str, Any]:
     """The public view of a key: never the secret or its digest."""
     return {
         "id": key.id,
@@ -44,6 +68,7 @@ def _key_json(key: GatewayKey) -> dict[str, Any]:
         "revoked_at": iso_utc(key.revoked_at),
         "rate_limit_per_minute": key.rate_limit_per_minute,
         "budget": None if key.budget is None else str(key.budget),
+        "held_amount": str(held),  # unreleased holds: unreconciled, not recorded spend
     }
 
 
@@ -57,7 +82,9 @@ def create(body: NewKey, request: Request) -> Any:
 
 @router.get("")
 def list_all(request: Request) -> Any:
-    return {"data": [_key_json(key) for key in list_keys(request.app.state.engine)]}
+    engine = request.app.state.engine
+    held = held_amounts(engine)
+    return {"data": [_key_json(key, held.get(key.id, Decimal(0))) for key in list_keys(engine)]}
 
 
 @router.delete("/{key_id}")
@@ -66,3 +93,20 @@ def revoke(key_id: Annotated[int, Path(ge=1, le=SQLITE_MAX_INT)], request: Reque
     if key is None:
         raise GatewayError(404, "key_not_found", "Gateway key not found.")
     return _key_json(key)
+
+
+@router.get("/{key_id}/holds")
+def holds(key_id: Annotated[int, Path(ge=1, le=SQLITE_MAX_INT)], request: Request) -> Any:
+    data = list_holds(request.app.state.engine, key_id)
+    if data is None:
+        raise GatewayError(404, "key_not_found", "Gateway key not found.")
+    return {"data": data}
+
+
+@router.post("/{key_id}/holds/release")
+def release(
+    key_id: Annotated[int, Path(ge=1, le=SQLITE_MAX_INT)], body: ReleaseHolds, request: Request
+) -> Any:
+    """The spend of a released hold stays unknown: usage totals are not touched."""
+    released = release_holds(request.app.state.engine, key_id, body.hold_ids, body.reason)
+    return {"released": [{"id": i, "amount": str(amount)} for i, amount in released]}

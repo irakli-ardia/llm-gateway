@@ -122,7 +122,7 @@ def test_list_is_newest_first_and_includes_revoked_keys(client: TestClient) -> N
     assert keys[0]["id"] == second["id"] and keys[0]["revoked_at"] is None
     assert is_utc(keys[1]["revoked_at"])
     fields = {"id", "name", "prefix", "created_at", "last_used_at", "revoked_at"}
-    fields |= {"rate_limit_per_minute", "budget"}
+    fields |= {"rate_limit_per_minute", "budget", "held_amount"}
     assert all(set(k) == fields for k in keys)
 
 

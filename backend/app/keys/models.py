@@ -32,7 +32,8 @@ class BudgetHold(Base):
 
     Held while the call is in flight and kept for good when the attempt's cost stays unknown
     (failure, timeout, missing usage, a request that never finalized); deleted once the cost is
-    recorded or the deployment was never tried.
+    recorded or the deployment was never tried. An admin may release one explicitly; it then stays
+    as the audit record and no longer counts.
     """
 
     __tablename__ = "budget_holds"
@@ -42,3 +43,7 @@ class BudgetHold(Base):
     request_id: Mapped[str] = mapped_column(Text, index=True)
     deployment_id: Mapped[str] = mapped_column(Text)
     amount: Mapped[Decimal] = mapped_column(Money)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # NULL: pre-0005
+    # Set only by an admin's explicit release: the amount stops counting, the row stays as audit.
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    release_reason: Mapped[str | None] = mapped_column(Text)
