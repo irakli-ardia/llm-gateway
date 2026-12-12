@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.db import iso_utc
 from app.errors import GatewayError
 from app.usage.cost import EXACT
-from app.usage.detail import _known_sum
+from app.usage.detail import _known_sum, estimate_fields
 from app.usage.models import ChatRequest, DeploymentAttempt
 
 MAX_DAYS = 366
@@ -66,13 +66,15 @@ def population(
 
 
 def sum_costs(session: Session, stmt: Select[*tuple[Any, ...]]) -> dict[tuple[Any, ...], Decimal]:
-    """Exact per-key cost sums from (key..., cost) rows, streamed CHUNK at a time.
+    """Exact per-key sums of the last selected column from (key..., amount) rows, CHUNK at a time.
 
     Money is summed here, never in SQL (the column is TEXT). A key with no known cost is absent:
     unknown never becomes zero.
     """
     totals: dict[tuple[Any, ...], Decimal] = {}
-    stmt = stmt.where(DeploymentAttempt.cost.is_not(None)).execution_options(yield_per=CHUNK)
+    stmt = stmt.where(list(stmt.selected_columns)[-1].is_not(None)).execution_options(
+        yield_per=CHUNK
+    )
     with localcontext(EXACT):
         for *key, cost in session.execute(stmt):
             k = tuple(key)
@@ -109,6 +111,7 @@ def _row(request: ChatRequest, attempts: list[DeploymentAttempt]) -> dict[str, A
         "cost": _known_sum(a.cost for a in attempts),
         "currency": last and last.currency,  # the catalog has one currency
         "usage_complete": request.usage_complete,
+        **estimate_fields(attempts),
     }
 
 

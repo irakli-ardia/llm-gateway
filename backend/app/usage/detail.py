@@ -20,6 +20,19 @@ def _known_sum(values: Iterable[N | None]) -> N | None:
         return sum(known[1:], known[0]) if known else None
 
 
+def estimate_fields(attempts: Iterable[DeploymentAttempt]) -> dict[str, Any]:
+    """Gateway estimates of unreported usage, kept apart from the provider-reported fields."""
+    found = list(attempts)
+    tokens_in = _known_sum(a.estimated_input_tokens for a in found)
+    tokens_out = _known_sum(a.estimated_output_tokens for a in found)
+    return {
+        "usage_estimated": tokens_in is not None or tokens_out is not None,
+        "estimated_input_tokens": tokens_in,
+        "estimated_output_tokens": tokens_out,
+        "estimated_cost": _known_sum(a.estimated_cost for a in found),
+    }
+
+
 def request_detail(engine: Engine, request_id: str) -> dict[str, Any] | None:
     with Session(engine) as session:
         request = session.get(ChatRequest, request_id)
@@ -49,6 +62,7 @@ def request_detail(engine: Engine, request_id: str) -> dict[str, Any] | None:
             "output_tokens": _known_sum(a.output_tokens for a in attempts),
             "cost": _known_sum(a.cost for a in attempts),
             "currency": last and last.currency,  # the catalog has one currency
+            **estimate_fields(attempts),
             "attempts": [
                 {
                     "attempt_no": a.attempt_no,
@@ -64,6 +78,9 @@ def request_detail(engine: Engine, request_id: str) -> dict[str, Any] | None:
                     "output_tokens": a.output_tokens,
                     "cost": a.cost,
                     "currency": a.currency,
+                    "estimated_input_tokens": a.estimated_input_tokens,
+                    "estimated_output_tokens": a.estimated_output_tokens,
+                    "estimated_cost": a.estimated_cost,
                 }
                 for a in attempts
             ],

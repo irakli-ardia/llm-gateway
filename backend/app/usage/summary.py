@@ -42,6 +42,10 @@ def _totals(cells: list[Cell]) -> dict[str, Any]:
         "total_tokens": None if tokens_in is None or tokens_out is None else tokens_in + tokens_out,
         "cost": _known_sum(c["cost"] for c in cells),
         "currency": max((c["currency"] for c in cells if c["currency"]), default=None),
+        "estimated_requests": sum(c["estimated_requests"] for c in cells),
+        "estimated_input_tokens": _known_sum(c["estimated_input_tokens"] for c in cells),
+        "estimated_output_tokens": _known_sum(c["estimated_output_tokens"] for c in cells),
+        "estimated_cost": _known_sum(c["estimated_cost"] for c in cells),
     }  # one catalog currency
 
 
@@ -66,24 +70,36 @@ def _cells(
     ):
         cells[tuple(key)] = {
             "requests": count, "incomplete": incomplete, "input_tokens": None,
-            "output_tokens": None, "cost": None, "currency": None,
+            "output_tokens": None, "cost": None, "currency": None, "estimated_requests": 0,
+            "estimated_input_tokens": None, "estimated_output_tokens": None,
+            "estimated_cost": None,
         }  # fmt: skip
-    for *key, tokens_in, tokens_out, currency in session.execute(
+    guessed = DeploymentAttempt.estimated_input_tokens.is_not(None) | (
+        DeploymentAttempt.estimated_output_tokens.is_not(None)
+    )
+    for *key, tokens_in, tokens_out, currency, est_in, est_out, est_requests in session.execute(
         attempts.add_columns(
             func.sum(DeploymentAttempt.input_tokens),
             func.sum(DeploymentAttempt.output_tokens),
             func.max(DeploymentAttempt.currency),
+            func.sum(DeploymentAttempt.estimated_input_tokens),
+            func.sum(DeploymentAttempt.estimated_output_tokens),
+            func.count(DeploymentAttempt.request_id.distinct()).filter(guessed),
         )
         .where(*where, done)
         .group_by(*cols)
     ):
         cells[tuple(key)].update(
-            input_tokens=tokens_in, output_tokens=tokens_out, currency=currency
-        )
-    for k, cost in sum_costs(
-        session, attempts.add_columns(DeploymentAttempt.cost).where(*where, done)
-    ).items():
-        cells[k[:n]]["cost"] = cost
+            input_tokens=tokens_in, output_tokens=tokens_out, currency=currency,
+            estimated_input_tokens=est_in, estimated_output_tokens=est_out,
+            estimated_requests=est_requests,
+        )  # fmt: skip
+    for column, name in (
+        (DeploymentAttempt.cost, "cost"),
+        (DeploymentAttempt.estimated_cost, "estimated_cost"),
+    ):
+        for k, cost in sum_costs(session, attempts.add_columns(column).where(*where, done)).items():
+            cells[k[:n]][name] = cost
     return cells
 
 
