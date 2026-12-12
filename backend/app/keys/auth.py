@@ -44,6 +44,7 @@ def require_gateway_key(request: Request) -> int:
             raise _reject(request, *invalid)
         key.last_used_at = utcnow()
         request.state.key_id = key.id  # a rejected ledger row (e.g. 400) still names the key
+        request.state.authenticated = True  # only here: unauthenticated rejections are counted
         return key.id
 
 

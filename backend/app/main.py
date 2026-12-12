@@ -23,7 +23,7 @@ from app.logging_setup import configure_access_log
 from app.metrics import router as metrics_router
 from app.providers.kodikrouter import KodikRouter
 from app.providers.openai_compat import OpenAICompat
-from app.usage.ledger import record_rejection
+from app.usage.ledger import count_rejection, record_rejection
 from app.usage.routes import router as usage_router
 
 logger = logging.getLogger(__name__)
@@ -115,23 +115,28 @@ def create_app(
             # Type only: an exception message may carry request content.
             logger.error("Unhandled %s in request %s", type(exc).__name__, rid)
             response = error_response(500, "Internal gateway error.", "server_error", None)
-        # A chat call rejected before the route started its row (bad key, invalid body).
+        # A chat call the route never started: a row if the key was accepted, else a counter
+        # (a client-chosen flood must not grow the ledger).
         state = request.state
         if (
             request.method == "POST"
             and request.url.path == CHAT_PATH
             and not getattr(state, "chat_started", False)
         ):
-            await run_in_threadpool(
-                lambda: record_rejection(
-                    request.app.state.engine,
-                    rid,
-                    key_id=getattr(state, "key_id", None),
-                    http_status=response.status_code,
-                    error_code=getattr(state, "error_code", None),
-                    latency_ms=round((time.monotonic() - began) * 1000),
+            engine, code = request.app.state.engine, getattr(state, "error_code", None)
+            if getattr(state, "authenticated", False):
+                await run_in_threadpool(
+                    lambda: record_rejection(
+                        engine,
+                        rid,
+                        key_id=getattr(state, "key_id", None),
+                        http_status=response.status_code,
+                        error_code=code,
+                        latency_ms=round((time.monotonic() - began) * 1000),
+                    )
                 )
-            )
+            else:
+                await run_in_threadpool(count_rejection, engine, code)
         response.headers["X-Request-ID"] = rid
         # Path only: never the query string, headers or bodies. Streams log at headers.
         access_log.info(

@@ -188,11 +188,14 @@ def test_streamed_call_is_finished_after_done(make_api: Callable[..., TestClient
 
 def test_rejected_call_has_no_attempts(make_api: Callable[..., TestClient]) -> None:
     client = make_api()
-    body = detail(client, chat(client, "gw_not-a-key")[1])
+    headers = {"Authorization": f"Bearer {new_secret(client)}"}
+    bad = {"model": "smart-chat", "messages": [{"role": "user", "content": "x"}], "temperature": 9}
+    rid = client.post(PATH, json=bad, headers=headers).headers["X-Request-ID"]
+    body = detail(client, rid)
     assert (body["outcome"], body["http_status"], body["error_code"]) == (
         "rejected",
-        401,
-        "invalid_api_key",
+        400,
+        "invalid_request_error",
     )
     assert body["attempts"] == []
     assert (body["provider"], body["currency"], body["cost"], body["input_tokens"]) == (

@@ -304,8 +304,9 @@ def test_rejections_are_recorded_without_attempts(
             assert session.scalars(select(DeploymentAttempt)).all() == []
     finally:
         engine.dispose()
+    assert unauthenticated.status_code == 401  # counted, not stored: see test_rejection_counters
+    assert unauthenticated.headers["X-Request-ID"] not in rows
     expected = [
-        (unauthenticated, 401, "invalid_api_key", None),
         (invalid, 400, "invalid_request_error", None),
         (unknown, 404, "model_not_found", "no-such-alias"),
     ]
@@ -319,7 +320,6 @@ def test_rejections_are_recorded_without_attempts(
             alias,
         )
         assert row.finished_at is not None and row.usage_complete is True
-    assert rows[unauthenticated.headers["X-Request-ID"]].key_id is None
     assert rows[invalid.headers["X-Request-ID"]].key_id is not None
     assert rows[unknown.headers["X-Request-ID"]].key_id is not None
 
