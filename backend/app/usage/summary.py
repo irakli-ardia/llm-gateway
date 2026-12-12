@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, Engine, case, func, select
+from sqlalchemy import ColumnElement, Engine, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.usage.detail import _known_sum
@@ -16,6 +16,7 @@ from app.usage.models import ChatRequest, DeploymentAttempt
 from app.usage.query import sum_costs
 
 GROUP_BY = ("day", "model", "key")
+MAX_MODELS = 50  # model groups returned; the rest are summed into `other`
 Cell = dict[str, Any]  # one (day[, group]) bucket of finished requests
 
 
@@ -125,26 +126,73 @@ def _providers(session: Session, where: list[ColumnElement[bool]]) -> list[dict[
     return result
 
 
+def _top_models(session: Session, where: list[ColumnElement[bool]]) -> tuple[list[Any], int]:
+    """The MAX_MODELS busiest aliases (count desc, alias asc) and how many distinct ones exist."""
+    alias = ChatRequest.alias
+    finished = [*where, ChatRequest.outcome.is_not(None)]
+    top = session.scalars(
+        select(alias)
+        .where(*finished)
+        .group_by(alias)
+        .order_by(func.count().desc(), alias.asc())
+        .limit(MAX_MODELS)
+    ).all()
+    total = session.scalar(
+        select(func.count()).select_from(select(alias).where(*finished).group_by(alias).subquery())
+    )
+    return list(top), total or 0
+
+
+def _model_groups(
+    session: Session, where: list[ColumnElement[bool]], day: ColumnElement[str], days: list[str]
+) -> tuple[dict[tuple[Any, ...], Cell], dict[str, Any] | None]:
+    """Cells of the selected aliases, and the exact `other` totals of every alias beyond them."""
+    names, total = _top_models(session, where)
+    if not names:
+        return {}, None
+    alias = ChatRequest.alias
+    known = [n for n in names if n is not None]
+    null_in = None in names
+    picked = or_(alias.in_(known), alias.is_(None)) if null_in else alias.in_(known)
+    cells = _cells(session, [*where, picked], [day, alias])
+    if total <= len(names):
+        return cells, None
+    rest = (
+        and_(alias.not_in(known), alias.is_not(None))
+        if null_in
+        else or_(alias.is_(None), alias.not_in(known))
+    )
+    left = _cells(session, [*where, rest], [day])
+    other = {"group_count": total - len(names), "totals": _totals(list(left.values())),
+             "series": _series(days, left)}  # fmt: skip
+    return cells, other
+
+
 def usage_summary(
     engine: Engine,
     window: tuple[datetime, datetime],
     where: list[ColumnElement[bool]],
     group_by: str,
 ) -> dict[str, Any]:
-    """In-flight requests are counted apart; the rest are aggregated by day (and group)."""
+    """In-flight requests are counted apart; the rest are aggregated by day (and group).
+
+    Model groups are the MAX_MODELS busiest aliases; `other` sums the rest (null when none).
+    """
     day = func.substr(ChatRequest.started_at, 1, 10)  # stored as UTC text
-    cols = (
-        [day]
-        if group_by == "day"
-        else [day, ChatRequest.alias if group_by == "model" else ChatRequest.key_id]
-    )
+    days = _days(window)
+    other = None
     with Session(engine) as session:
         in_flight = session.scalar(
             select(func.count()).where(*where, ChatRequest.outcome.is_(None))
         )
-        cells = _cells(session, where, cols)
+        if group_by == "model":
+            cells = _cells(session, where, [day])
+            grouped_cells, other = _model_groups(session, where, day, days)
+        else:
+            cells = grouped_cells = _cells(
+                session, where, [day] if group_by == "day" else [day, ChatRequest.key_id]
+            )
         providers = _providers(session, where)
-    days = _days(window)
     result: dict[str, Any] = {
         "totals": {**_totals(list(cells.values())), "in_flight": in_flight},
         "series": _series(days, cells),
@@ -152,7 +200,7 @@ def usage_summary(
     }
     if group_by != "day":
         grouped: dict[Any, dict[tuple[Any, ...], Cell]] = defaultdict(dict)
-        for key, cell in cells.items():
+        for key, cell in grouped_cells.items():
             grouped[key[1]][key] = cell
         result["groups"] = [
             {"key": key, "totals": _totals(list(group.values())), "series": _series(days, group)}
@@ -161,4 +209,5 @@ def usage_summary(
                 key=lambda g: (-sum(c["requests"] for c in g[1].values()), str(g[0])),
             )
         ]
+        result["other"] = other
     return result
