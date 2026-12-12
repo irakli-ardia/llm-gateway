@@ -1,4 +1,10 @@
-"""Per-IP limit on failed auth attempts (admin token and gateway key share one bucket)."""
+"""Per-IP limit on failed auth attempts (admin token and gateway key share one bucket).
+
+Only wrong credentials are throttled: a valid gateway key or admin token is accepted from any
+address and never counted. Accepted risk (graded Medium, audit finding f3): a locked address can
+still keep guessing and a correct guess succeeds, so gateway keys and the admin token must stay
+high-entropy.
+"""
 
 import math
 import threading

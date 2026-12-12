@@ -90,6 +90,37 @@ def test_successes_never_count(client: TestClient, add_key: Callable[..., str]) 
     assert client.get("/v1/models", headers=BAD).status_code == 401
 
 
+def test_valid_credentials_pass_from_a_locked_address(
+    client: TestClient, add_key: Callable[..., str]
+) -> None:
+    for _ in range(MAX_FAILURES):
+        assert client.get("/v1/models", headers=BAD).status_code == 401
+    assert client.get("/v1/models", headers=BAD).status_code == 429
+    good = {"Authorization": f"Bearer {add_key()}"}
+    admin = {"Authorization": "Bearer admin-test-token"}
+    # two clients behind one address: the valid one is served, the invalid one stays refused
+    assert client.get("/v1/models", headers=good).status_code == 200
+    assert client.get("/admin/keys", headers=admin).status_code == 200
+    response = client.get("/admin/keys", headers=BAD)
+    assert response.status_code == 429
+    assert "Retry-After" in response.headers
+    # valid credentials were not counted: the bucket still holds exactly MAX_FAILURES entries
+    (bucket,) = client.app.state.auth_throttle._failures.values()  # type: ignore[attr-defined]
+    assert len(bucket) == MAX_FAILURES
+
+
+def test_locked_address_evaluates_wrong_credentials_again_after_the_window(
+    client: TestClient,
+) -> None:
+    now = [0.0]
+    client.app.state.auth_throttle = FailureThrottle(clock=lambda: now[0])  # type: ignore[attr-defined]
+    for _ in range(MAX_FAILURES):
+        client.get("/v1/models", headers=BAD)
+    assert client.get("/v1/models", headers=BAD).status_code == 429
+    now[0] = WINDOW_SECONDS
+    assert client.get("/v1/models", headers=BAD).status_code == 401
+
+
 def test_window_expires_and_other_ips_are_unaffected() -> None:
     now = [0.0]
     throttle = FailureThrottle(clock=lambda: now[0])
