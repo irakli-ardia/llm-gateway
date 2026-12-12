@@ -24,6 +24,7 @@ export type Totals = {
 
 export type Day = { date: string; requests: number };
 export type Group = { key: string | number | null; totals: Totals; series: Day[] };
+export type Other = { groupCount: number; totals: Totals };
 export type Provider = {
   provider: string;
   failed: number;
@@ -37,6 +38,7 @@ export type Usage = {
   totals: Totals;
   series: Day[];
   groups: Group[] | null;
+  other: Other | null;
   providers: Provider[];
 };
 
@@ -115,6 +117,17 @@ function parseDay(value: unknown): Day {
   return { date: field(d, "date", isText), requests: field(d, "requests", isNumber) };
 }
 
+function parseOther(value: unknown): Other | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const o = record(value);
+  return {
+    groupCount: field(o, "group_count", isNumber),
+    totals: parseTotals({ in_flight: 0, ...record(o.totals) }),
+  };
+}
+
 export function parseUsage(body: unknown): Usage {
   const b = record(body);
   const groups = b.groups;
@@ -138,6 +151,7 @@ export function parseUsage(body: unknown): Usage {
               series: list(r.series, parseDay),
             };
           }),
+    other: parseOther(b.other),
     providers: list(b.providers, (p) => {
       const r = record(p);
       return {

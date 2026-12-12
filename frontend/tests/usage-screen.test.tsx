@@ -145,6 +145,35 @@ describe("usage screen", () => {
     expect(urls().some((u) => u.includes("group_by=key"))).toBe(true);
   });
 
+  it("shows an Other row for overflowed models and none when other is null", async () => {
+    const group = { key: "fast", totals: TOTALS, series: USAGE.series };
+    const other = { group_count: 7, totals: { ...TOTALS, requests: 9, total_tokens: 90 } };
+    let body: unknown = { ...USAGE, groups: [group], other };
+    serve({
+      "/admin/usage": () => Response.json(body),
+      "/admin/requests": () => Response.json({ data: [row("r1")], next_before: null }),
+      "/admin/keys": () => Response.json(KEYS),
+    });
+    render(<UsageScreen token="adm" onUnauthorized={vi.fn()} />);
+    const label = await screen.findByText("Other (7 models)");
+    const tr = label.closest("tr");
+    if (!tr) {
+      throw new Error("Other row missing");
+    }
+    const cells = within(tr).getAllByRole("cell");
+    expect(cells.map((c) => c.textContent)).toEqual([
+      "Other (7 models)",
+      "9",
+      "90",
+      "0.0000003 USD",
+    ]);
+    expect(screen.getByText("fast")).toBeTruthy();
+
+    body = { ...USAGE, groups: [group], other: null };
+    fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "model" } });
+    await waitFor(() => expect(screen.queryByText(/^Other \(/)).toBeNull());
+  });
+
   it("appends the next page and resets it when a filter changes", async () => {
     const pages = [
       { data: [row("r1")], next_before: "c1" },

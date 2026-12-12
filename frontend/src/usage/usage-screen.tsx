@@ -8,6 +8,7 @@ import {
   fetchRequests,
   fetchUsage,
   type Group,
+  type Other,
   type RequestRow,
   type Totals,
   type Usage,
@@ -86,7 +87,17 @@ function Tiles({ totals }: { totals: Totals }) {
   );
 }
 
-function Groups({ groups, by, keys }: { groups: Group[]; by: string; keys: KeyOption[] }) {
+function Groups({
+  groups,
+  other,
+  by,
+  keys,
+}: {
+  groups: Group[];
+  other: Other | null;
+  by: string;
+  keys: KeyOption[];
+}) {
   const label = (key: Group["key"]) => {
     if (key === null) {
       return "(none)";
@@ -113,6 +124,20 @@ function Groups({ groups, by, keys }: { groups: Group[]; by: string; keys: KeyOp
             <td>{g.totals.cost === null ? "—" : `${g.totals.cost} ${g.totals.currency ?? ""}`}</td>
           </tr>
         ))}
+        {other && (
+          <tr className="other">
+            <td>
+              <em>Other ({other.groupCount} models)</em>
+            </td>
+            <td>{num(other.totals.requests)}</td>
+            <td>{num(other.totals.totalTokens)}</td>
+            <td>
+              {other.totals.cost === null
+                ? "—"
+                : `${other.totals.cost} ${other.totals.currency ?? ""}`}
+            </td>
+          </tr>
+        )}
       </tbody>
     </table>
   );
@@ -271,7 +296,9 @@ export function UsageScreen({ token, onUnauthorized }: Props) {
         <Tiles totals={usage.totals} />
         <h3>Requests per day</h3>
         <DailyChart series={usage.series} />
-        {usage.groups && <Groups groups={usage.groups} by={filters.groupBy} keys={keys} />}
+        {usage.groups && (
+          <Groups groups={usage.groups} other={usage.other} by={filters.groupBy} keys={keys} />
+        )}
         <h3>Provider error rates</h3>
         {usage.providers.length === 0 ? (
           <p>No provider attempts in this range.</p>

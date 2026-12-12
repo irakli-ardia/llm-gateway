@@ -69,6 +69,22 @@ describe("usage api", () => {
     expect(usage.providers[0]?.errorRate).toBe(0.5);
   });
 
+  it("parses other, treats it as null when missing and rejects a malformed one", () => {
+    const base = { aliases: [], totals: TOTALS, series: [], providers: [] };
+    expect(parseUsage(base).other).toBeNull();
+    expect(parseUsage({ ...base, other: null }).other).toBeNull();
+    const other = parseUsage({
+      ...base,
+      other: { group_count: 3, totals: TOTALS, series: [] },
+    }).other;
+    expect(other?.groupCount).toBe(3);
+    expect(other?.totals.requests).toBe(2);
+    expect(() => parseUsage({ ...base, other: { group_count: "3", totals: TOTALS } })).toThrow(
+      /group_count/,
+    );
+    expect(() => parseUsage({ ...base, other: 5 })).toThrow();
+  });
+
   it("rejects malformed bodies instead of passing them on", () => {
     expect(() => parseUsage({ aliases: [], totals: { ...TOTALS, requests: "2" } })).toThrow(
       /requests/,
