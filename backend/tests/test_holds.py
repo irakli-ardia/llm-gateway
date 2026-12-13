@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 import threading
 from decimal import Decimal
 from pathlib import Path
@@ -286,3 +287,76 @@ def test_migration_adds_and_removes_the_hold_columns(tmp_path: Path) -> None:
     names = {c["name"] for c in inspect(make_engine(path)).get_columns("budget_holds")}
     assert not {"created_at", "released_at", "release_reason"} & names
     engine.dispose()
+
+
+TABLES = {
+    "gateway_keys": "SELECT * FROM gateway_keys ORDER BY id",
+    "chat_requests": "SELECT * FROM chat_requests ORDER BY id",
+    "deployment_attempts": "SELECT * FROM deployment_attempts ORDER BY id",
+    "budget_holds": (
+        "SELECT id, key_id, request_id, deployment_id, amount FROM budget_holds ORDER BY id"
+    ),
+}
+EXACT = "0.00000123456789012345678901234567890123"
+
+
+def _snapshot(path: Path) -> dict[str, list[tuple[Any, ...]]]:
+    with sqlite3.connect(path) as db:
+        return {name: db.execute(query).fetchall() for name, query in TABLES.items()}
+
+
+def test_migration_keeps_existing_hold_rows_and_their_relations_both_ways(tmp_path: Path) -> None:
+    path = tmp_path / "m.db"
+    config = Config(ALEMBIC_INI)
+    config.attributes["db_path"] = path
+    upgrade(config, "0004")
+    with sqlite3.connect(path) as db:
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute(
+            "INSERT INTO gateway_keys (id, name, prefix, key_hash, created_at, budget)"
+            " VALUES (1, 'old', 'gw_old', 'hash-old', '2026-01-02 03:04:05', '1.5')"
+        )
+        db.execute(
+            "INSERT INTO chat_requests (id, key_id, alias, stream, started_at, outcome)"
+            " VALUES ('req-old', 1, 'smart-chat', 0, '2026-01-02 03:04:06', 'success')"
+        )
+        db.execute(
+            "INSERT INTO deployment_attempts (request_id, attempt_no, provider, deployment_id,"
+            " upstream_model, input_price_per_1m, output_price_per_1m, currency, started_at,"
+            " finished_at, latency_ms, outcome, injected, cost, usage_complete)"
+            " VALUES ('req-old', 1, 'kodikrouter', 'd1', 'm', '0.1', '0.4', 'USD',"
+            " '2026-01-02 03:04:06', '2026-01-02 03:04:07', 1000, 'success', 0, ?, 1)",
+            (EXACT,),
+        )
+        db.execute(
+            "INSERT INTO budget_holds (key_id, request_id, deployment_id, amount)"
+            " VALUES (1, 'req-old', 'd1', ?)",
+            (EXACT,),
+        )
+    before = _snapshot(path)
+    assert before["budget_holds"] == [(1, 1, "req-old", "d1", EXACT)]
+
+    upgrade(config, "0005")
+    assert _snapshot(path) == before  # same rows, same exact values, in every old column
+    with sqlite3.connect(path) as db:
+        added = db.execute(
+            "SELECT created_at, released_at, release_reason FROM budget_holds"
+        ).fetchall()
+        assert added == [(None, None, None)]  # existing holds get NULL, never an invented time
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        joined = db.execute(
+            "SELECT h.amount, a.cost, r.alias FROM budget_holds h"
+            " JOIN chat_requests r ON r.id = h.request_id"
+            " JOIN deployment_attempts a ON a.request_id = r.id"
+        ).fetchall()
+        assert joined == [(EXACT, EXACT, "smart-chat")]
+        db.execute("UPDATE budget_holds SET released_at = '2026-02-03', release_reason = 'x'")
+
+    downgrade(config, "0004")
+    assert _snapshot(path) == before  # still the original rows after the columns are dropped
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        keys = db.execute("PRAGMA foreign_key_list(budget_holds)").fetchall()
+        assert [(k[2], k[3], k[4]) for k in keys] == [("gateway_keys", "key_id", "id")]
+    names = {c["name"] for c in inspect(make_engine(path)).get_columns("budget_holds")}
+    assert not {"created_at", "released_at", "release_reason"} & names
