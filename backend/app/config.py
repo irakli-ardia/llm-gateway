@@ -10,6 +10,7 @@ ENV_FILE = ROOT / ".env"
 DEFAULT_DB_PATH = "backend/data/gateway.db"
 SERVE_REQUIRED = ("KODIKROUTER_API_KEY", "GATEWAY_ADMIN_TOKEN")
 MIN_ADMIN_TOKEN_LENGTH = 32
+MAX_BODY_BYTES = 8 * 1024 * 1024  # whole request body, any route, counted from the wire
 
 
 def load_env(env_file: Path = ENV_FILE) -> dict[str, str]:
@@ -60,6 +61,7 @@ class Settings:
     fault: Fault | None = None
     openai_compat_api_key: str = field(default="", repr=False)
     openai_compat_base_url: str = ""
+    max_body_bytes: int = MAX_BODY_BYTES
 
 
 def load_serve_settings(env_file: Path = ENV_FILE) -> Settings:

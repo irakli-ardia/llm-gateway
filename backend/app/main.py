@@ -10,12 +10,12 @@ from fastapi import FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import Match
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.chat.catalog import load_catalog
 from app.chat.health import router as health_router
 from app.chat.routes import router as chat_router
-from app.config import ROOT, Settings, load_serve_settings
+from app.config import MAX_BODY_BYTES, ROOT, Settings, load_serve_settings
 from app.db import make_engine
 from app.errors import error_response, install_error_handlers
 from app.keys.routes import router as keys_router
@@ -46,6 +46,63 @@ class FrontendFiles(StaticFiles):
                 scope.update(child_scope)
                 return await route.handle(scope, receive, send)
         await super().__call__(scope, receive, send)
+
+
+class BodyLimit:
+    """Rejects a request body over `limit` bytes before anything parses it.
+
+    Counts the bytes actually received, so a missing or false Content-Length buys nothing. An
+    oversized body is never read on: a declared length is refused untouched, a streamed one at
+    the first chunk that crosses the limit, and the connection is closed.
+    """
+
+    def __init__(self, app: ASGIApp, limit: int) -> None:
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > self.limit:
+            return await self._reject(scope, send)
+        seen, started, rejected = 0, False, False
+
+        async def counted() -> Message:
+            nonlocal seen, rejected
+            if rejected:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            seen += len(message.get("body", b"")) if message["type"] == "http.request" else 0
+            if seen > self.limit:
+                rejected = True
+                if not started:
+                    await self._reject(scope, send)
+                return {"type": "http.disconnect"}
+            return message
+
+        async def guarded(message: Message) -> None:
+            nonlocal started
+            if rejected:  # the app's reaction to the disconnect it was handed
+                return
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        await self.app(scope, counted, guarded)
+
+    async def _reject(self, scope: Scope, send: Send) -> None:
+        scope.setdefault("state", {})["error_code"] = "request_too_large"
+        response = error_response(
+            413,
+            f"Request body is larger than the {self.limit} byte limit.",
+            "invalid_request_error",
+            "request_too_large",
+            {"Connection": "close"},
+        )
+
+        async def no_body() -> Message:
+            return {"type": "http.disconnect"}
+
+        await response(scope, no_body, send)
 
 
 def create_app(
@@ -102,6 +159,9 @@ def create_app(
     app.include_router(keys_router)
     app.include_router(usage_router)
     app.include_router(metrics_router)
+
+    # Added first, so it sits inside request_id: a 413 still gets an ID and an access-log line.
+    app.add_middleware(BodyLimit, limit=settings.max_body_bytes if settings else MAX_BODY_BYTES)
 
     @app.middleware("http")
     async def request_id(

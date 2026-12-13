@@ -111,7 +111,11 @@ Each alias lists its deployments in order (`backend/catalog.json`). The router t
 | HTTP or error event 400, 402, 404, 500 or any other status ≥ 400 | same status, `upstream_error` | no |
 | invalid JSON or shape, 1xx/3xx, error event without a usable code, `[DONE]` before any chunk | 502 `upstream_bad_response` | no |
 
-Gateway-side errors: 400 invalid request, 401 bad gateway key, 404 unknown model. A failure after a stream has committed keeps the text already sent, ends with one `data: {"error": {...}}` frame and no `[DONE]`; the HTTP status stays 200.
+Gateway-side errors: 400 invalid request, 401 bad gateway key, 404 unknown model, 413 `request_too_large`. A failure after a stream has committed keeps the text already sent, ends with one `data: {"error": {...}}` frame and no `[DONE]`; the HTTP status stays 200.
+
+### Request body limit
+
+Every HTTP request body is limited to 8 MiB (8,388,608 bytes) in total, on every route, in addition to the per-field limits. The gateway counts the bytes it receives, so a missing or false `Content-Length` does not help: a declared length over the limit is refused before any body is read, and a streamed (chunked) body is cut off at the first chunk that crosses it. The answer is a JSON `413` error with `code` `request_too_large` and `Connection: close`, with an `X-Request-ID` and an access-log line, before JSON parsing, authentication or any upstream call. Compatibility: a request body of exactly 8 MiB passes; clients that sent larger bodies (the field limits alone allowed far more) now get a 413. The limit is a constant (`MAX_BODY_BYTES` in `backend/app/config.py`), not an environment setting. An oversized chat body is counted under `other` in the rejection counters, not stored as a row.
 
 ### Fault injection demo
 
@@ -215,6 +219,7 @@ Each implemented extra has backend tests under `backend/tests` that mock provide
 - Usage is aggregated in Python, which suits demo-sized data.
 - Rejections before authentication are counted, not stored one row each. This departs from the archived brief (`docs/archive/product-brief.md`), which asks for a row per chat call including rejections, because most listed fields do not exist for them. The per-request access log still records each one individually.
 - Only the number of counter rows is bounded (at most 4). Rejections still cost one SQLite write each, WAL and access-log growth are unchanged, and authenticated rejections and attempts still grow without a bound or pruning.
+- Request bodies are limited to 8 MiB in total, enforced inside the app; a reverse proxy in front should still set its own limit, and connection or header limits are uvicorn's defaults.
 - Docker was checked only on macOS.
 
 ## Evidence without the live demo

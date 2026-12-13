@@ -133,7 +133,14 @@ def _catalog(provider: str) -> Catalog:
 
 def _start(db: Path, provider: str, monkeypatch: pytest.MonkeyPatch, **compat: str) -> None:
     monkeypatch.setattr("app.main.load_catalog", lambda: _catalog(provider))
-    settings = Settings("k", "t", db, None, **compat)
+    settings = Settings(
+        "k",
+        "t",
+        db,
+        None,
+        compat.get("openai_compat_api_key", ""),
+        compat.get("openai_compat_base_url", ""),
+    )
     with TestClient(create_app(settings)):
         pass
 
