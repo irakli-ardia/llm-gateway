@@ -24,7 +24,7 @@ export type Totals = {
 
 export type Day = { date: string; requests: number };
 export type Group = { key: string | number | null; totals: Totals; series: Day[] };
-export type Other = { groupCount: number; totals: Totals };
+export type Other = { groupCount: number; totals: Totals; series: Day[] };
 export type Provider = {
   provider: string;
   failed: number;
@@ -125,6 +125,7 @@ function parseOther(value: unknown): Other | null {
   return {
     groupCount: field(o, "group_count", isNumber),
     totals: parseTotals({ in_flight: 0, ...record(o.totals) }),
+    series: list(o.series, parseDay),
   };
 }
 

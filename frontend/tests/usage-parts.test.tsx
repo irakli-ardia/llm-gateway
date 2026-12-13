@@ -78,6 +78,10 @@ describe("usage api", () => {
       other: { group_count: 3, totals: TOTALS, series: [] },
     }).other;
     expect(other?.groupCount).toBe(3);
+    expect(other?.series).toEqual([]);
+    expect(() =>
+      parseUsage({ ...base, other: { group_count: 3, totals: TOTALS, series: [{}] } }),
+    ).toThrow();
     expect(other?.totals.requests).toBe(2);
     expect(() => parseUsage({ ...base, other: { group_count: "3", totals: TOTALS } })).toThrow(
       /group_count/,

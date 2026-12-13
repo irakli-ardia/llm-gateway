@@ -99,7 +99,12 @@ export function PlaygroundScreen({ token, onUnauthorized }: Props) {
       setOutcome({ requestId: result.requestId, stopped: result.stopped });
     } catch (failure) {
       setError(describe(failure));
-      if (failure instanceof ApiError) {
+      if (
+        failure instanceof ApiError &&
+        !["invalid_api_key", "too_many_failed_attempts", "request_too_large"].includes(
+          failure.code ?? "",
+        )
+      ) {
         setOutcome({ requestId: failure.requestId, stopped: false });
       }
     } finally {

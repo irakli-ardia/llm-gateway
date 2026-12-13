@@ -1,6 +1,6 @@
 # LLM Gateway and Usage Console
 
-An OpenAI-compatible FastAPI gateway that routes chat calls to KodikRouter deployments with ordered fallback, records every request and attempt with exact Decimal costs, and serves a React console for keys, a playground and usage.
+An OpenAI-compatible FastAPI gateway that routes chat calls to KodikRouter deployments with ordered fallback, records authenticated chat requests and deployment attempts with exact Decimal costs, counts pre-authentication rejections, and serves a React console for keys, a playground and usage.
 
 Before pushing, run `make lint`, `make typecheck`, `make test` and `node scripts/checks/docs-check.mjs --strict`.
 
@@ -12,7 +12,7 @@ Prerequisites: Python 3.11+ with `uv`, Node 22+ with npm, and `make`. Docker wit
 
 One FastAPI process serves the API and the built React console on one origin. Chain: handler → router → provider adapter (the only KodikRouter-specific code); recorder → SQLite (Alembic only) → admin API → console.
 
-1. **Request flow.** Authenticate the gateway key (SHA-256 digest lookup), resolve the alias to ordered deployments, open the request row, try each deployment once in order. Fallback only on timeout, 429, 502, 503 or 504, and only before any output goes downstream. Responses carry `X-Gateway-Deployment` and `X-Request-ID`. For streams the router reads the first upstream chunk before committing headers, so a failure there can still fall back.
+1. **Request flow.** Authenticate the gateway key (SHA-256 digest lookup), resolve the alias to ordered deployments, open the request row, try each eligible deployment at most once (a strategy may reorder them and the circuit breaker may skip one). Fallback only on timeout, 429, 502, 503 or 504, and only before any output goes downstream. Responses carry `X-Gateway-Deployment` and `X-Request-ID`. For streams the router reads the first upstream chunk before committing headers, so a failure there can still fall back.
 2. **Accounting.** One request row and N attempt rows. An attempt copies its price snapshot, so catalog edits never rewrite history. Cost is a pure `Decimal` function stored as TEXT. Missing usage stays null, never zero, and shows as incomplete beside the known totals. The request is finalized once.
 3. **Failure handling.** OpenAI-shaped errors. After a stream commits, the router never switches models; it sends a sanitized SSE error and records the failure with usage only as reported. A client Stop records `cancelled`. Secrets, prompts and outputs are never logged; the access log has one line per request (`request_id method path status latency_ms`) with no headers, query string or bodies.
 4. **Deployment.** `make start` locally or `make docker-start` with Compose; both migrate and seed first.
@@ -100,7 +100,7 @@ The response is `text/event-stream` with `Cache-Control: no-cache`, ending in `d
 
 ### Fallback and errors
 
-Each alias lists its deployments in order (`backend/catalog.json`). The router tries each deployment once, in that order, and moves to the next only on an eligible failure before any output was sent. Once a stream's first chunk is relayed it is committed: no fallback after that. When every deployment fails, the last mapped error is returned. Errors use the OpenAI envelope with a generic message; upstream bodies are never passed on.
+Each alias lists its deployments in order (`backend/catalog.json`). The router tries each eligible deployment at most once, using the alias strategy and circuit-breaker state, and moves to the next only on an eligible failure before any output was sent. Once a stream's first chunk is relayed it is committed: no fallback after that. When every deployment fails, the last mapped error is returned. Errors use the OpenAI envelope with a generic message; upstream bodies are never passed on.
 
 | Upstream failure | Gateway status / `code` | Falls back |
 | --- | --- | --- |
@@ -141,9 +141,9 @@ The request row is `success` with HTTP 200; attempt 1 is the injected 503 (`inje
 
 `make dev` serves the API and the Vite console (Vite proxies `/admin` and `/v1`). The console has three tabs.
 
-- **Keys**: paste `GATEWAY_ADMIN_TOKEN` at the gate. Create a key (the `gw_…` secret is shown once, with Copy and Dismiss), list keys (revoked ones included) and revoke after an inline confirmation. Revocation applies on the key's next call.
+- **Keys**: paste `GATEWAY_ADMIN_TOKEN` at the gate. Create a key (the `gw_…` secret is shown once, with Copy and Dismiss), list keys (revoked ones included), see held/unreconciled budget, and revoke after an inline confirmation. Revocation applies on the key's next call.
 - **Playground**: paste a gateway key (kept in the screen's state only), load the models, send a streamed or non-streamed chat call. Deltas appear as they arrive. **Stop** aborts the fetch, which exercises the cancellation path: the text received so far is kept, and the request is recorded as `cancelled`. After the call, the panel shows the recorded provider, deployment, tokens, cost, latency and attempts for that `X-Request-ID`. Finalization after Stop is asynchronous, so the panel may say "not finished yet" until you press Refresh. A Stop before the response headers arrive shows no detail. A usage label tells apart complete usage, partial usage and usage not reported.
-- **Usage**: filters (UTC start and end dates, both included; default is today and the previous six days; at most 366 days), key, model and group by day, model or key. It shows total tiles (requests, in-flight, incomplete usage, tokens, cost), a daily-requests chart with a data-table alternative, a group table when grouped by model (the 50 busiest aliases, then an "Other (M models)" row) or key, per-provider error rates (failed attempts over failed plus successful; cancelled attempts are excluded) and the recent requests with Load more. Loading, empty, error (with Retry) and success states are shown. A cost with no known usage shows as unknown, never zero.
+- **Usage**: filters (UTC start and end dates, both included; default is today and the previous six days; at most 366 days), key, model and group by day, model or key. It shows total tiles (requests, in-flight, incomplete usage, tokens, cost), a separate estimated-cost tile, deployment health, a daily-requests chart with a data-table alternative, a group table when grouped by model (the 50 busiest aliases, then an "Other (M models)" row) or key, per-provider error rates (failed attempts over failed plus successful; cancelled attempts are excluded) and the recent requests with Load more. Loading, empty, error (with Retry) and success states are shown. A cost with no known usage shows as unknown, never zero.
 
 Credentials: the admin token lives in React memory only, so a reload asks for it again, and any admin 401 returns to the gate. A gateway key is never accepted on `/admin/*`, and the admin token is never accepted on `/v1/*`. Neither, nor any prompt or output, is logged.
 
@@ -157,10 +157,14 @@ Admin API (all need `Authorization: Bearer $GATEWAY_ADMIN_TOKEN`; errors use the
 | `GET /admin/usage?from&to&key_id&model&group_by` | totals, zero-filled daily `series`, `groups` (only for `group_by=model\|key`; at most 50 model groups by requests descending then alias, the rest summed in a separate `other` object, `null` when nothing overflowed), `providers` error rates and the catalog `aliases`; dates are `YYYY-MM-DD` UTC and both ends are inclusive; invalid input is rejected with the error envelope |
 | `GET /admin/requests?from&to&key_id&model&status&limit&before` | `{"data": [...], "next_before"}`, newest first; `status` is `success`, `error`, `cancelled`, `rejected` or `in_flight`; `limit` 1 to 100 (default 50); pass `next_before` back as `before` for the next page (`null` on the last) |
 | `GET /admin/requests/{id}` | one request, its attempts and the totals over attempts with known usage (`null` if none); unknown ID 404 `request_not_found`; an in-flight row has `outcome: null` |
+| `GET /admin/keys/{id}/holds` | lists unreleased budget holds; released audit rows remain in storage |
+| `POST /admin/keys/{id}/holds/release` | explicit hold IDs, acknowledgement and reason; preserves the release audit record |
+| `GET /admin/health/deployments` | per-worker circuit-breaker state and cooldown |
+| `GET /metrics` | admin-only Prometheus metrics, including cumulative pre-authentication rejection counters |
 
 Costs in responses are exact decimal strings in plain notation, never rounded. Timestamps are ISO 8601 UTC with `Z`.
 
-`make start` serves the built console from `frontend/dist` at `/` on the same origin as the API, so the console needs no Vite or proxy; unknown `/v1/...` and `/admin/...` paths still return the JSON error envelope. `make dev` serves the console through Vite instead. If `frontend/dist` is missing the API runs without the console. Usage is computed in Python over the filtered rows, which suits demo-sized data.
+`make start` serves the built console from `frontend/dist` at `/` on the same origin as the API, so the console needs no Vite or proxy; unknown `/v1/...` and `/admin/...` paths still return the JSON error envelope. `make dev` serves the console through Vite instead. If `frontend/dist` is missing the API runs without the console. Counts and tokens use SQL aggregates; exact monetary sums stream through Python Decimal arithmetic. Model grouping returns at most 50 aliases plus an explicit overflow aggregate.
 
 Frontend notes: no runtime dependencies were added. `src/sse.ts` is a hand-written SSE decoder; `src/api.ts` exports `apiFetch`, `apiError` (reused by the chat client) and `describe` (turns an error into display text); `sendChat` returns `{requestId, text, stopped}`. `src/styles.css` is a visual-only stylesheet.
 
@@ -178,18 +182,17 @@ SQLite at `backend/data/gateway.db` (or `GATEWAY_DB_PATH`), changed only by Alem
 
 - `chat_requests`: one row per `POST /v1/chat/completions` that passed authentication, rejections after authentication included. Requests rejected before successful authentication are counted, not stored (below). The ID is the `X-Request-ID`; it holds key, alias, stream flag, start/finish time, latency, final deployment, HTTP status, `outcome` (`success`, `error`, `cancelled`, `rejected`; `NULL` while in flight), error code and `usage_complete`.
 - `deployment_attempts`: one row per deployment tried, numbered within the request. It copies the deployment's provider, upstream model, prices and currency, so later catalog edits never change history, and stores latency, upstream status, outcome, error code, `injected`, input/output tokens and cost.
-
 - `rejection_counters`: cumulative counts of chat requests rejected before successful authentication, one row per fixed server-defined code (`invalid_api_key`, `too_many_failed_attempts`, `invalid_request_error`, `other`), so at most 4 rows. "Before successful authentication" means `require_gateway_key` never found a non-revoked key: a missing, wrong or revoked key, the throttle's 429, and malformed JSON with a valid key (FastAPI parses the body before it resolves the key, so that 400 is counted, not stored). Valid JSON that fails the schema, an unknown model, a rate-limit or budget 429 and `max_tokens_required` happen after authentication and still store a row. Counts are since the migration and are not date-filtered; the Usage screen and `/admin/usage` do not show them. Admin-only `GET /metrics` exposes them as `gateway_rejected_before_auth_total{error_code="..."}`, one line per code with a count above zero.
 
 Money is exact: prices and costs are `Decimal` values stored as TEXT. One pure function computes `cost = (input_tokens × input_price + output_tokens × output_price) / 1,000,000`, with no rounding. Request totals are not stored; they are the sum of the request's attempts.
 
-Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never zero. A request is usage-complete only when every attempt has known usage, so a real failed attempt without reported usage marks the request incomplete even if the fallback succeeded. Injected faults count as known zero usage. Rejected requests (400, unknown model, rate limit, budget) have no attempts and are complete. A stream cancelled by the client after its first chunk is finalized once as `cancelled`, keeping only usage already reported. A client that disconnects while the gateway is still waiting for the first upstream chunk can leave the request row unfinished (`outcome` and `finished_at` stay `NULL`).
+Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never zero. A request is usage-complete only when every attempt has known usage, so a real failed attempt without reported usage marks the request incomplete even if the fallback succeeded. Injected faults count as known zero usage. Rejected requests (400, unknown model, rate limit, budget) have no attempts and are complete. A stream cancelled by the client after its first chunk is finalized once as `cancelled`, keeping only usage already reported. Cancellation and unexpected-exception paths finalize rows in local tests. Process termination or a database write failure can still leave unfinished rows.
 
-**Unverified catalog.** `backend/catalog.json` has `"verified": false`: its upstream model IDs, prices and currency are placeholders until checked against KodikRouter with a real key, and the server logs a warning at startup.
+**Unverified catalog.** `backend/catalog.json` has `"verified": false`: its model IDs and estimated prices were observed in the provider model list, but successful live completions and final billing remain unverified, and the server logs a warning at startup.
 
-**Shipped deployments.** On 2026-12-12 a read-only KodikRouter model list showed no field that states Free status; the evidence is the `:free` ID suffix and a catalog price of exactly `0`. `smart-chat` therefore ships two deployments, `smart-chat-primary` (`liquid/lfm-3-1.7b:free`) and `smart-chat-fallback` (`recursive/flint-v1.1:free`), both priced `"0"`. They are Free-labelled models with estimated zero catalog prices, not guaranteed zero billing: the list marks every price `prices_are_estimates: true`, and these models report `provider_reported_with_catalog_fallback`, so the cost recorded comes from the provider when it reports one and the catalog price is only the fallback. Neither guarantees that nothing is billed. `make price-sync` reads this format (flat `input_price_per_1m` and `output_price_per_1m` as JSON numbers, `price_currency`, `pricing_basis: tokens`) and prints the estimate and billing-policy caveat on every changed price. Tests that exercise routing, cost and budgets run on a separate fixed catalog in `backend/tests/fixtures/catalog.json`.
+**Shipped deployments.** On 2026-12-12 a read-only KodikRouter model list showed no field that states Free status; the evidence is the `:free` ID suffix and a catalog price of exactly `0`. `smart-chat` therefore ships two deployments, `smart-chat-primary` (`liquid/lfm-3-1.7b:free`) and `smart-chat-fallback` (`recursive/flint-v1.1:free`), both priced `"0"`. They are Free-labelled models with estimated zero catalog prices, not guaranteed zero billing: the list marks every price `prices_are_estimates: true`, and these models report `provider_reported_with_catalog_fallback`, so final provider billing can differ from the estimate. This gateway computes its own ledger cost from reported token counts and the deployment’s catalog price snapshot; it does not reconcile a provider invoice. Neither guarantees that nothing is billed. `make price-sync` reads this format (flat `input_price_per_1m` and `output_price_per_1m` as JSON numbers, `price_currency`, `pricing_basis: tokens`) and prints the estimate and billing-policy caveat on every changed price. Tests that exercise routing, cost and budgets run on a separate fixed catalog in `backend/tests/fixtures/catalog.json`.
 
-**Limitation: no live check.** No live KodikRouter check has been performed; all automated tests mock provider traffic at the HTTP transport. The catalog's live model IDs, prices and currency, and live usage reporting, fallback, streaming and client-disconnect behaviour, remain unverified.
+**Live limitation.** On 2026-12-13 both shipped models were tried once with a bounded live probe and both returned upstream 429. No successful live completion or billed cost was verified; see [the report](docs/live-demo.md). All automated tests mock provider traffic at the HTTP transport. Model IDs and estimated prices were observed in authenticated metadata; live completion availability, usage, final billing, streaming and client-disconnect behaviour remain unverified.
 
 ## Extras
 
@@ -211,12 +214,16 @@ Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never 
 
 Each implemented extra has backend tests under `backend/tests` that mock provider traffic at the HTTP transport; none was checked against a live provider. `docs/m5-fixes.md` records evidence for four of them (token estimation, circuit breaker and health, price sync, cancellation). The others (routing strategies, caching, tool calling, metrics and load testing) are covered only by those tests. The second provider has mocked integration coverage (`test_provider_openai_compat.py`: requests through the gateway reach a mocked OpenAI-compatible endpoint, streaming included, and the attempt records that provider); live verification is unavailable.
 
+### Local load-test result
+
+`make loadtest N=200 C=10` creates its own temporary database and mocked upstream; it uses no provider key. On 2026-12-13 on the development macOS machine, 200 non-streaming requests at concurrency 10 produced 0 errors, 199.3 requests/s, p50 30.8 ms, p95 112.4 ms and p99 372.6 ms. All 200 requests were finalized in the ledger. This is one local measurement, not a throughput guarantee or real-provider benchmark.
+
 ## Known limitations
 
-- The live KodikRouter path is unverified: the catalog is `"verified": false`, and no live streaming, fallback or client-disconnect check has been done. The owner waived the live demo because no spending limit was approved.
-- A client disconnect while the gateway waits for the first upstream chunk can leave the request unfinished, and unfinished rows are never cleaned up.
-- 400 messages repeat the caller's unknown field names.
-- Usage is aggregated in Python, which suits demo-sized data.
+- The live KodikRouter path is unverified: the catalog is `"verified": false`, and successful live streaming, fallback and client-disconnect behaviour remain unverified. Live calls require an approved zero-charge control; a free label or an estimated zero price alone is insufficient.
+- Process termination or a database write failure can leave unfinished rows; automatic recovery and retention are not implemented.
+- Validation errors use a generic placeholder for unknown field names; rejected input is not echoed.
+- Usage response bytes depend on alias length; there is no separate response-byte cap. Counts and tokens use SQL; costs use streamed Decimal sums. Group-by-key size grows with admin-created keys.
 - Rejections before authentication are counted, not stored one row each. This departs from the archived brief (`docs/archive/product-brief.md`), which asks for a row per chat call including rejections, because most listed fields do not exist for them. The per-request access log still records each one individually.
 - Only the number of counter rows is bounded (at most 4). Rejections still cost one SQLite write each, WAL and access-log growth are unchanged, and authenticated rejections and attempts still grow without a bound or pruning.
 - Request bodies are limited to 8 MiB in total, enforced inside the app; a reverse proxy in front should still set its own limit, and connection or header limits are uvicorn's defaults.
@@ -226,17 +233,29 @@ Each implemented extra has backend tests under `backend/tests` that mock provide
 
 The evidence is automated and mocked: the SDK test (`backend/tests/test_sdk.py`), routing, streaming and ledger tests, and the mock launcher (`tests.mock_serve`, which honors `GATEWAY_FAULT`), which shows an injected 503, the fallback, two attempts and the priced request in the console. It is a canned upstream, not KodikRouter.
 
-## Submission status
+## Verification and submission status
 
-| Item | Status |
-| --- | --- |
-| Whole-repository audit | Historical `m5-complete` audit: verdict Partial (not Complete), 3 Medium and 20 Low findings, independence unproven; the fixes and open items are in [`docs/m5-fixes.md`](docs/m5-fixes.md). The review of those fixes is separate: its second final review (`m5-finish-fixes`) ended `FindingsRemaining`, and no finding is waived |
-| Live KodikRouter check | waived by the owner (no spending limit approved); not run, so the result is not fully verified |
-| CI | not confirmed for the current commit; the last result read with `gh` was for an earlier commit, and a final read is planned after the last code commit |
-| `docs-check --strict` | passes locally (see the progress tracker for the last run) |
-| Clean-clone rehearsal | run on `1994bce`, with gaps listed in the [report](docs/rehearsal-report.md) |
-| M5 plan ledgers | the original M5 ledger stays at rev 19 with step 4 pending, so it is incomplete; the continuation ledger has steps 1, 2 and 4 `done` and step 3 (the live demo) `accepted`, and its result is Not fully verified because the audit verdict is Partial and the live demo was waived |
+Local checks: `make check` runs lint, type checks, backend/frontend tests and the production build. `node scripts/checks/docs-check.mjs --strict` checks documentation. Provider traffic in automated tests is mocked; the official OpenAI SDK is tested against a real loopback gateway.
+
+The built console has also been exercised locally with an isolated database and mocked upstream: key creation/copy/revocation, streamed and non-streamed chat, injected fallback, cancellation, accounting, and key/model/status filters. These checks do not establish real-provider availability or billing.
+
+The historical `m5-complete-r2` audit remains **Partial**, with attested independence, 49 of 532 items independently credited, 152 inspected units, 27 Low findings and no open Critical/High/Medium findings at its final render. Its round cap and remaining coverage are disclosed; no historical ledger is reset or declared complete. Earlier plans and reviews describe their own snapshots, not the current tree.
+
+Successful live verification remains blocked by provider 429 responses; see [the live report](docs/live-demo.md). CI must be successful on the exact final pushed commit before claiming submission readiness. The older [clean-clone rehearsal](docs/rehearsal-report.md) covers its named commit only.
+
+## Key decisions and tradeoffs
+
+- SQLite and one FastAPI process keep setup small; WAL permits reads alongside writes. Retention, multi-worker rate limits and distributed breaker state are outside this implementation.
+- Decimal strings preserve money exactly. Unknown provider usage stays unknown; heuristic estimates are stored and shown separately.
+- Fallback belongs to the gateway and stops once output starts. This avoids switching models inside a response.
+- Pre-authentication rejections use four cumulative counters plus sanitized access logs, instead of unbounded per-request database rows. Authenticated accounting remains detailed.
+
+## Next steps
+
+1. Verify real KodikRouter completions, streaming, fallback and cancellation with an authorized zero-charge control; reconcile observed usage and prices before changing the catalog verification flag.
+2. Confirm CI for the exact final pushed commit and repeat setup from a clean checkout.
+3. Add retention and recovery for interrupted/database-failed requests, shared limits for multiple workers, and catalog pagination for the public price-sync source.
 
 ## AI use
 
-Claude Code (Anthropic) generated the initial project scaffolding: this README skeleton, CI and Git hook configuration, check scripts and agent instructions. The repository owner reviewed the output and performs every commit. Claude Code also wrote the M1, M2 and M3 application code and tests from owner-approved plans, one step per session; each step passed `make check` and a scoped review before the owner committed it. Tests mock all provider traffic; the live KodikRouter check is still pending.
+Claude Code (Anthropic) generated the initial project scaffolding: this README skeleton, CI and Git hook configuration, check scripts and agent instructions. The repository owner reviews and authorizes changes and commits. Claude Code assisted with application code, tests and follow-up fixes. OpenAI Codex compared the assignment with the implementation, exercised the console locally, and assisted with submission corrections. Automated checks and human decisions supplement these tools; AI-generated reviews are not proof of full coverage. Tests mock all provider traffic; the live KodikRouter check is still pending.

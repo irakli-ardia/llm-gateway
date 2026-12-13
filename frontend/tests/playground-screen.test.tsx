@@ -92,6 +92,30 @@ async function sendPrompt(text: string) {
 }
 
 describe("playground screen", () => {
+  it.each([
+    [401, "invalid_api_key"],
+    [429, "too_many_failed_attempts"],
+    [413, "request_too_large"],
+  ])("does not fetch a ledger row for counter-only rejection %s", async (status, code) => {
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input) === "/v1/models") {
+        return Response.json({ data: [{ id: "smart-chat" }] });
+      }
+      return Response.json(
+        { error: { message: "Rejected before authentication.", code } },
+        { status: Number(status), headers: { "X-Request-ID": "rejected-1" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<PlaygroundScreen token="adm" onUnauthorized={vi.fn()} />);
+    await sendPrompt("Hi");
+    expect(await screen.findByText(/The call failed: Rejected before authentication/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/admin/requests/"))).toBe(
+      false,
+    );
+    expect(screen.queryByRole("heading", { name: /Request rejected-1/ })).toBeNull();
+  });
+
   it("shows deltas as they arrive, then the recorded detail", async () => {
     const push = start();
     await sendPrompt("Hi");

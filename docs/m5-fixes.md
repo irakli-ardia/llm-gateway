@@ -8,13 +8,13 @@ Record of the fixes made after the `m5-complete` audit (verdict `Partial`: 3 Med
 | --- | --- | --- |
 | f1, f21 | Fixed. An unexpected exception finalizes the row `error` (or `cancelled`) with one `error` attempt, and the primed upstream is closed. | `test_finalize.py::test_unexpected_exception_finalizes_the_row_as_error`, `::test_unexpected_exception_before_the_first_chunk_finalizes_and_closes`, `::test_unexpected_exception_after_the_first_chunk_finalizes_as_error`, `::test_cancelling_mid_upstream_finalizes_cancelled_and_closes` |
 | f2 | Fixed by D3: a connection failure is terminal. The breaker still counts it. | `test_routing.py::test_connection_failure_does_not_fall_back`, `::test_connection_failures_still_open_the_breaker` |
-| f3 | Fixed, graded Medium. A valid key or admin token passes from a locked address. | `test_auth.py::test_valid_credentials_pass_from_a_locked_address`, `::test_locked_address_evaluates_wrong_credentials_again_after_the_window`, `::test_sixth_failure_in_a_minute_is_429_with_retry_after` |
+| f3 | Implemented under D1; residual risk assessed Low. A valid key or admin token passes from a locked address. | `test_auth.py::test_valid_credentials_pass_from_a_locked_address`, `::test_locked_address_evaluates_wrong_credentials_again_after_the_window`, `::test_sixth_failure_in_a_minute_is_429_with_retry_after` |
 | f4 | Fixed. The Usage screen filters the requests table by status. | `usage-screen.test.tsx` "filters the requests table by status without changing the totals", `usage-parts.test.tsx` "sends status to the requests list only" |
 | f5 | Open. | See open items. |
-| f6 | Evidence only. `m5-finish` step 3 rewrites the README from the table below. | See "Extras evidence". |
+| f6 | Implemented features and their caveats are documented in the README. | See "Extras evidence". |
 | f7 | Fixed. A 405 keeps `Allow`. | `test_app.py::test_405_keeps_allow_header` |
 | f8 | Fixed. An unknown field name is not echoed. | `test_app.py::test_unknown_field_name_is_not_echoed` |
-| f9, f23 | Fixed. A cancellation while awaiting admission leaves no hold, and stuck holds can be released explicitly. | `test_holds.py::test_cancellation_while_awaiting_admission_leaves_no_hold`, `::test_release_frees_exactly_that_amount_and_keeps_usage_unknown` |
+| f9, f23 | The admission-cancellation test characterizes the tested path (it passed before the change); explicit release handles stuck holds. | `test_holds.py::test_cancellation_while_awaiting_admission_leaves_no_hold`, `::test_release_frees_exactly_that_amount_and_keeps_usage_unknown` |
 | f10 | Fixed. Explicit SQLite busy timeout. | `test_bounded_reads.py::test_writes_are_not_blocked_by_an_open_read` |
 | f11, f12 | Open, not expanded. | See open items. |
 | f13 | Fixed. The Keys tab reloads when it becomes visible. | `keys-screen.test.tsx` "reloads when the tab becomes visible and keeps a fresh secret" |
@@ -30,11 +30,11 @@ Record of the fixes made after the `m5-complete` audit (verdict `Partial`: 3 Med
 - **Estimated usage** is stored in separate nullable columns (`estimated_input_tokens`, `estimated_output_tokens`, `estimated_cost`, migration 0004) and exposed as separate keys. It is never summed into `cost`, `input_tokens`, `output_tokens` or `usage_complete`, and is never written when the provider reported usage. It covers a success without usage, a stream without a usage chunk and a stream cancelled after visible text. The heuristic has a documented error and is not a bound. Tests: `test_estimate.py`, `test_estimated_usage.py::test_success_without_usage_stores_an_estimate`, `::test_stream_without_a_usage_chunk_stores_an_estimate`, `::test_cancelled_stream_after_visible_text_stores_an_estimate`, `::test_reported_usage_gets_no_estimate`, `::test_estimating_does_not_log_prompt_or_output`, `test_estimated_api.py::test_mixed_window_never_blends_reported_and_estimated`, `usage-parts.test.tsx` "marks estimated usage as text and keeps it out of the reported cells". Migration parity: `test_ledger.py::test_migration_matches_models`.
 - **Deployment health** (`GET /admin/health/deployments`, admin token only) reports breaker state per worker, in memory; it resets on restart and differs between workers. Reading it does not change breaker state: `test_health.py::test_status_is_read_only_around_the_cooldown`, `::test_requires_the_admin_token`.
 - **Explicit hold release** (`GET /admin/keys/{id}/holds`, `POST /admin/keys/{id}/holds/release`, migration 0005): admin token, explicit hold ids, acknowledge flag and reason; audited; frees exactly that amount once; the attempt cost stays null, so usage still reports unknown. Nothing releases a hold by age. Tests: `test_holds.py::test_release_needs_the_admin_token_and_an_explicit_request`, `::test_release_refuses_another_keys_hold_unknown_ids_and_repeats`, `::test_two_concurrent_releases_free_the_hold_once`, `::test_settling_after_a_release_cannot_free_it_twice`, `::test_nothing_releases_a_hold_by_age`, `::test_migration_adds_and_removes_the_hold_columns`.
-- **Throttle semantics (D1).** Invalid credentials are throttled per address (429 with `Retry-After` on the sixth failure in the window); valid credentials are neither refused nor counted. Accepted risk, graded Medium: a locked address can keep guessing and a correct guess succeeds, so gateway keys and the admin token must stay high-entropy. `X-Forwarded-For` is ignored (`test_auth.py::test_forwarded_for_is_ignored`).
+- **Throttle semantics (D1).** Invalid credentials are throttled per address (429 with `Retry-After` on the sixth failure in the window); valid credentials are neither refused nor counted. Accepted residual risk, assessed Low under D1: a locked address can keep guessing and a correct guess succeeds, so gateway keys and the admin token must stay high-entropy. `X-Forwarded-For` is ignored (`test_auth.py::test_forwarded_for_is_ignored`).
 - **Fallback list (D3).** Fallback happens only on timeout, 429, 502, 503 and 504, matching `AGENTS.md`. A connection failure that is none of these returns the 502 `upstream_unavailable` envelope without contacting a second deployment, for streaming and non-streaming. `test_routing.py::test_eligible_failure_falls_back` and `::test_ineligible_failure_does_not_fall_back` cover the list.
 - **Bounded reads (D2).** Rows rejected after authentication are still stored; nothing is deleted or sampled (rejections before authentication: see "Rejection counters"). Counts and tokens come from SQL; costs are summed with `Decimal` over streamed rows with no SQL `SUM` or `CAST` on a money column (`test_bounded_reads.py::test_cost_sum_is_exact_and_no_sql_sum_touches_money`). A date range over the cap (366 days) is a 400, and request lists are limited.
-  - **Capped:** `group_by=model` returns at most 50 groups (request count descending, alias ascending) plus a separate top-level `other` (`group_count`, `totals`, `series`), or `null` when nothing overflowed. The cells held are at most 52 × D (50 groups + overall + overflow, D at most 366 day buckets), independent of how many distinct aliases exist. Aliases are never truncated or merged.
-  - **Not capped:** response bytes. The 50 returned aliases are client-supplied strings with no length limit found, so response size grows with alias length.
+  - **Capped:** `group_by=model` returns at most 50 groups (request count descending, alias ascending) plus a separate top-level `other` (`group_count`, `totals`, `series`), or `null` when nothing overflowed. The cell dictionaries contain at most 52 × D cells (50 groups + overall + overflow, D at most 366 day buckets). Concurrent cost maps also occupy memory of the same order; 52 × D is not a bound on total peak allocations. Both remain independent of distinct alias count. Aliases are never truncated or merged.
+  - **Not capped:** response bytes. The 50 returned aliases are client-supplied strings without a separate alias-length cap (new request bodies are limited to 8 MiB), so response size grows with alias length.
   - **Open:** disk growth. `group_by=key` is unchanged; it is bounded by the number of admin-created keys.
 
 ## Rejection counters
@@ -50,7 +50,7 @@ Amends D2 for chat requests rejected before successful authentication only; exis
 
 ## Extras evidence
 
-For the README rewrite in `m5-finish` step 3. Mark an extra implemented only where its tests exist.
+Supporting evidence for four extras; the README identifies the remaining mocked integration coverage.
 
 | Extra | Evidence |
 | --- | --- |
@@ -65,5 +65,5 @@ For the README rewrite in `m5-finish` step 3. Mark an extra implemented only whe
 - **f5.** No CI job builds the Docker image and two base images are unpinned. Fixing it needs installs and network access.
 - **f11.** Several files exceed the size aim in `AGENTS.md`; not split.
 - **f12.** `backend/tests/test_breaker.py` keeps its blanket `F401`/`F811` suppression.
-- **Live verification.** Nothing was checked against a live provider; the only network calls were the two approved `GET /v1/catalog/models` reads.
-- **Independent audit round.** Not run; it needs a separate approval.
+- **Live verification.** Two bounded real completion attempts on 2026-12-13 returned upstream 429; no successful real completion or billed cost was verified. See `docs/live-demo.md`.
+- **Successor audit.** `m5-complete-r2` ended Partial with attested independence and incomplete independent coverage; historical results are not rewritten.

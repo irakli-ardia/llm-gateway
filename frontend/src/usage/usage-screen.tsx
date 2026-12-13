@@ -117,7 +117,7 @@ function Groups({
       </thead>
       <tbody>
         {groups.map((g) => (
-          <tr key={String(g.key)}>
+          <tr key={JSON.stringify(g.key)}>
             <td>{label(g.key)}</td>
             <td>{num(g.totals.requests)}</td>
             <td>{num(g.totals.totalTokens)}</td>
@@ -125,9 +125,11 @@ function Groups({
           </tr>
         ))}
         {other && (
-          <tr className="other">
+          <tr>
             <td>
-              <em>Other ({other.groupCount} models)</em>
+              <em>
+                Other ({other.groupCount} {other.groupCount === 1 ? "model" : "models"})
+              </em>
             </td>
             <td>{num(other.totals.requests)}</td>
             <td>{num(other.totals.totalTokens)}</td>

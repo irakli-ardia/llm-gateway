@@ -147,7 +147,11 @@ describe("usage screen", () => {
 
   it("shows an Other row for overflowed models and none when other is null", async () => {
     const group = { key: "fast", totals: TOTALS, series: USAGE.series };
-    const other = { group_count: 7, totals: { ...TOTALS, requests: 9, total_tokens: 90 } };
+    const other = {
+      group_count: 7,
+      totals: { ...TOTALS, requests: 9, total_tokens: 90 },
+      series: USAGE.series,
+    };
     let body: unknown = { ...USAGE, groups: [group], other };
     serve({
       "/admin/usage": () => Response.json(body),
