@@ -59,7 +59,7 @@ After deleting `backend/data/` and re-seeding, the database is new and a new dem
 ```sh
 curl http://127.0.0.1:8000/v1/chat/completions \
   -H "Authorization: Bearer $GATEWAY_KEY" -H "Content-Type: application/json" \
-  -d '{"model": "smart-chat", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 50}'
+  -d '{"model": "smart-chat", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 512}'
 ```
 
 ```python
@@ -68,7 +68,7 @@ from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="gw_...")
 print([m.id for m in client.models.list()])
 reply = client.chat.completions.create(
-    model="smart-chat", messages=[{"role": "user", "content": "Hello"}], max_tokens=50
+    model="smart-chat", messages=[{"role": "user", "content": "Hello"}], max_tokens=512
 )
 print(reply.choices[0].message.content)
 ```
@@ -80,13 +80,13 @@ print(reply.choices[0].message.content)
 ```sh
 curl -N http://127.0.0.1:8000/v1/chat/completions \
   -H "Authorization: Bearer $GATEWAY_KEY" -H "Content-Type: application/json" \
-  -d '{"model": "smart-chat", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 50,
+  -d '{"model": "smart-chat", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 512,
        "stream": true, "stream_options": {"include_usage": true}}'
 ```
 
 ```python
 stream = client.chat.completions.create(
-    model="smart-chat", messages=[{"role": "user", "content": "Hello"}], max_tokens=50,
+    model="smart-chat", messages=[{"role": "user", "content": "Hello"}], max_tokens=512,
     stream=True, stream_options={"include_usage": True},
 )
 for chunk in stream:
@@ -126,7 +126,7 @@ GATEWAY_FAULT=smart-chat-primary:503 make start      # on: the primary always "r
 # observe, in a second terminal (GATEWAY_KEY = the key the seed printed):
 curl -si http://127.0.0.1:8000/v1/chat/completions \
   -H "Authorization: Bearer $GATEWAY_KEY" -H "Content-Type: application/json" \
-  -d '{"model": "smart-chat", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 50}' \
+  -d '{"model": "smart-chat", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 512}' \
   | grep -i x-gateway-deployment                        # X-Gateway-Deployment: smart-chat-fallback
 # needs the sqlite3 command-line tool (not installed by `make install`)
 sqlite3 backend/data/gateway.db \
@@ -188,11 +188,13 @@ Money is exact: prices and costs are `Decimal` values stored as TEXT. One pure f
 
 Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never zero. A request is usage-complete only when every attempt has known usage, so a real failed attempt without reported usage marks the request incomplete even if the fallback succeeded. Injected faults count as known zero usage. Rejected requests (400, unknown model, rate limit, budget) have no attempts and are complete. A stream cancelled by the client after its first chunk is finalized once as `cancelled`, keeping only usage already reported. Cancellation and unexpected-exception paths finalize rows in local tests. Process termination or a database write failure can still leave unfinished rows.
 
-**Unverified catalog.** `backend/catalog.json` has `"verified": false`: its model IDs and estimated prices were observed in the provider model list, but successful live completions and final billing remain unverified, and the server logs a warning at startup.
+**Catalog verification flag.** `backend/catalog.json` retains `"verified": false` conservatively: both model IDs completed real requests on 2026-12-14, but catalog prices are estimates and final provider billing has not been reconciled. The startup warning does not mean that live calls have never succeeded.
 
 **Shipped deployments.** On 2026-12-12 a read-only KodikRouter model list showed no field that states Free status; the evidence is the `:free` ID suffix and a catalog price of exactly `0`. `smart-chat` therefore ships two deployments, `smart-chat-primary` (`liquid/lfm-3-1.7b:free`) and `smart-chat-fallback` (`recursive/flint-v1.1:free`), both priced `"0"`. They are Free-labelled models with estimated zero catalog prices, not guaranteed zero billing: the list marks every price `prices_are_estimates: true`, and these models report `provider_reported_with_catalog_fallback`, so final provider billing can differ from the estimate. This gateway computes its own ledger cost from reported token counts and the deployment’s catalog price snapshot; it does not reconcile a provider invoice. Neither guarantees that nothing is billed. `make price-sync` reads this format (flat `input_price_per_1m` and `output_price_per_1m` as JSON numbers, `price_currency`, `pricing_basis: tokens`) and prints the estimate and billing-policy caveat on every changed price. Tests that exercise routing, cost and budgets run on a separate fixed catalog in `backend/tests/fixtures/catalog.json`.
 
-**Live limitation.** On 2026-12-13 both shipped models were tried once with a bounded live probe and both returned upstream 429. No successful live completion or billed cost was verified; see [the report](docs/live-demo.md). All automated tests mock provider traffic at the HTTP transport. Model IDs and estimated prices were observed in authenticated metadata; live completion availability, usage, final billing, streaming and client-disconnect behaviour remain unverified.
+**Live verification (2026-12-14).** With an employer-provided test key, real non-streaming, SSE streaming with final usage and `[DONE]`, the official OpenAI SDK, injected-primary-503 fallback, and client disconnect all passed through the gateway. The cancelled stream closed upstream and retained unknown reported usage separately from its estimate. See [the report](docs/live-demo.md) for request counts, observed usage and limits. The earlier 429 responses used a different account and do not describe the test-key result.
+
+The examples use `max_tokens: 512`: the initial 32-token probes exhausted their output allowance without visible content. The later responses included internal reasoning as well as final text, so a very small output cap can end before an answer appears. This is a token cap, not a money limit. Automated tests continue to mock provider traffic.
 
 ## Extras
 
@@ -212,7 +214,7 @@ Usage completeness: missing usage stays unknown (`NULL` tokens and cost), never 
 | Second provider | implemented |
 | Prometheus metrics and load testing | implemented |
 
-Each implemented extra has backend tests under `backend/tests` that mock provider traffic at the HTTP transport; none was checked against a live provider. `docs/m5-fixes.md` records evidence for four of them (token estimation, circuit breaker and health, price sync, cancellation). The others (routing strategies, caching, tool calling, metrics and load testing) are covered only by those tests. The second provider has mocked integration coverage (`test_provider_openai_compat.py`: requests through the gateway reach a mocked OpenAI-compatible endpoint, streaming included, and the attempt records that provider); live verification is unavailable.
+Each implemented extra has backend tests under `backend/tests` that mock provider traffic at the HTTP transport. The separate live probe also checked cancellation and gateway fallback between the two KodikRouter deployments; it did not live-test every extra. `docs/m5-fixes.md` records evidence for four of them (token estimation, circuit breaker and health, price sync, cancellation). The others (routing strategies, caching, tool calling, metrics and load testing) are covered only by those tests. The second provider has mocked integration coverage (`test_provider_openai_compat.py`: requests through the gateway reach a mocked OpenAI-compatible endpoint, streaming included, and the attempt records that provider); that second-provider path has not been live-tested.
 
 ### Local load-test result
 
@@ -220,7 +222,7 @@ Each implemented extra has backend tests under `backend/tests` that mock provide
 
 ## Known limitations
 
-- The live KodikRouter path is unverified: the catalog is `"verified": false`, and successful live streaming, fallback and client-disconnect behaviour remain unverified. Live calls require an approved zero-charge control; a free label or an estimated zero price alone is insufficient.
+- The five bounded KodikRouter live scenarios passed with the employer test key on 2026-12-14. This is not a load or reliability guarantee. Final provider billing and live cross-provider fallback remain unverified; the catalog flag remains false. Estimated zero prices are not proof of zero final charges.
 - Process termination or a database write failure can leave unfinished rows; automatic recovery and retention are not implemented.
 - Validation errors use a generic placeholder for unknown field names; rejected input is not echoed.
 - Usage response bytes depend on alias length; there is no separate response-byte cap. Counts and tokens use SQL; costs use streamed Decimal sums. Group-by-key size grows with admin-created keys.
@@ -229,7 +231,7 @@ Each implemented extra has backend tests under `backend/tests` that mock provide
 - Request bodies are limited to 8 MiB in total, enforced inside the app; a reverse proxy in front should still set its own limit, and connection or header limits are uvicorn's defaults.
 - Docker was checked only on macOS.
 
-## Evidence without the live demo
+## Repeatable offline checks
 
 The evidence is automated and mocked: the SDK test (`backend/tests/test_sdk.py`), routing, streaming and ledger tests, and the mock launcher (`tests.mock_serve`, which honors `GATEWAY_FAULT`), which shows an injected 503, the fallback, two attempts and the priced request in the console. It is a canned upstream, not KodikRouter.
 
@@ -241,7 +243,7 @@ The built console has also been exercised locally with an isolated database and 
 
 The historical `m5-complete-r2` audit remains **Partial**, with attested independence, 49 of 532 items independently credited, 152 inspected units, 27 Low findings and no open Critical/High/Medium findings at its final render. Its round cap and remaining coverage are disclosed; no historical ledger is reset or declared complete. Earlier plans and reviews describe their own snapshots, not the current tree.
 
-Successful live verification remains blocked by provider 429 responses; see [the live report](docs/live-demo.md). CI must be successful on the exact final pushed commit before claiming submission readiness. The older [clean-clone rehearsal](docs/rehearsal-report.md) covers its named commit only.
+The five bounded live scenarios passed on code commit `cf47786`; see [the live report](docs/live-demo.md). CI must be successful on the exact final pushed commit before claiming submission readiness. The older [clean-clone rehearsal](docs/rehearsal-report.md) covers its named commit only.
 
 ## Key decisions and tradeoffs
 
@@ -252,10 +254,10 @@ Successful live verification remains blocked by provider 429 responses; see [the
 
 ## Next steps
 
-1. Verify real KodikRouter completions, streaming, fallback and cancellation with an authorized zero-charge control; reconcile observed usage and prices before changing the catalog verification flag.
+1. Reconcile final provider billing before changing the conservative catalog verification flag; live-test cross-provider fallback only with authorized credentials and a request budget.
 2. Confirm CI for the exact final pushed commit and repeat setup from a clean checkout.
 3. Add retention and recovery for interrupted/database-failed requests, shared limits for multiple workers, and catalog pagination for the public price-sync source.
 
 ## AI use
 
-Claude Code (Anthropic) generated the initial project scaffolding: this README skeleton, CI and Git hook configuration, check scripts and agent instructions. The repository owner reviews and authorizes changes and commits. Claude Code assisted with application code, tests and follow-up fixes. OpenAI Codex compared the assignment with the implementation, exercised the console locally, and assisted with submission corrections. Automated checks and human decisions supplement these tools; AI-generated reviews are not proof of full coverage. Tests mock all provider traffic; the live KodikRouter check is still pending.
+Claude Code (Anthropic) generated the initial project scaffolding: this README skeleton, CI and Git hook configuration, check scripts and agent instructions. The repository owner reviews and authorizes changes and commits. Claude Code assisted with application code, tests and follow-up fixes. OpenAI Codex compared the assignment with the implementation, exercised the console locally, and assisted with submission corrections. Automated checks and human decisions supplement these tools; AI-generated reviews are not proof of full coverage. Automated tests mock provider traffic. A separate bounded live check on 2026-12-14 exercised the five scenarios documented in `docs/live-demo.md`.

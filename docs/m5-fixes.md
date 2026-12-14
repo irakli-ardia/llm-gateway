@@ -1,6 +1,6 @@
 # M5 fixes
 
-Record of the fixes made after the `m5-complete` audit (verdict `Partial`: 3 Medium, 20 Low, independence unproven). Live verification is unavailable and `backend/catalog.json` keeps `"verified": false`. Tests are cited as `file::test`; backend files are under `backend/tests/`, frontend files under `frontend/tests/`.
+Record of the fixes made after the `m5-complete` audit (verdict `Partial`: 3 Medium, 20 Low, independence unproven). At the original audit, live verification was unavailable. Five bounded KodikRouter scenarios later passed on 2026-12-14; final billing is still unverified and `backend/catalog.json` keeps `"verified": false`. Tests are cited as `file::test`; backend files are under `backend/tests/`, frontend files under `frontend/tests/`.
 
 ## Findings
 
@@ -65,5 +65,5 @@ Supporting evidence for four extras; the README identifies the remaining mocked 
 - **f5.** No CI job builds the Docker image and two base images are unpinned. Fixing it needs installs and network access.
 - **f11.** Several files exceed the size aim in `AGENTS.md`; not split.
 - **f12.** `backend/tests/test_breaker.py` keeps its blanket `F401`/`F811` suppression.
-- **Live verification.** Two bounded real completion attempts on 2026-12-13 returned upstream 429; no successful real completion or billed cost was verified. See `docs/live-demo.md`.
+- **Final billing and broader live coverage.** Five bounded KodikRouter scenarios passed with the employer test key on 2026-12-14. Final billing and live cross-provider fallback remain unverified. The owner-account 429 attempts on 2026-12-13 are historical. See `docs/live-demo.md`.
 - **Successor audit.** `m5-complete-r2` ended Partial with attested independence and incomplete independent coverage; historical results are not rewritten.
