@@ -1,0 +1,89 @@
+/* Keep native select semantics; enhance the picker only where supported. */
+select {
+  appearance: none;
+  max-inline-size: 100%;
+  padding-inline-end: 2.5rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%2352525b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.875rem center;
+  background-size: 0.875rem;
+  cursor: pointer;
+}
+
+select:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+@supports (appearance: base-select) {
+  select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+
+  select {
+    align-items: center;
+    gap: 0.75rem;
+    padding-inline-end: 0.875rem;
+    background-image: none;
+  }
+
+  select::picker-icon {
+    content: "";
+    flex: none;
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    margin-block-start: -0.25rem;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    color: var(--muted);
+    rotate: 45deg;
+  }
+
+  select:open::picker-icon {
+    margin-block-start: 0.25rem;
+    rotate: 225deg;
+  }
+
+  select::picker(select) {
+    position-try-order: normal;
+    inline-size: max-content;
+    min-inline-size: anchor-size(self-inline);
+    max-inline-size: calc(100vw - 2rem);
+    max-block-size: min(18rem, 70dvh);
+    margin-block-start: 0.375rem;
+    padding: 0.25rem;
+    border: 1px solid var(--field);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    box-shadow: 0 8px 24px rgb(24 24 27 / 0.12);
+  }
+
+  select option {
+    min-block-size: 2.5rem;
+    padding: 0.5rem 0.625rem;
+    border-radius: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  select option:hover,
+  select option:focus-visible,
+  select option:checked {
+    background: var(--accent-soft);
+  }
+
+  select option::checkmark {
+    color: var(--accent);
+  }
+}
+
+@media (forced-colors: active) {
+  select {
+    appearance: auto;
+    padding-inline-end: 0.75rem;
+    background-image: none;
+  }
+}
